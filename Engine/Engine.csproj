@@ -4,6 +4,7 @@
 
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Checks"/>
     <ProjectReference Include="../Core/Core.csproj"/>
     <PackageReference Include="System.IO.Ports" Version="10.0.7"/>
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.7"/>

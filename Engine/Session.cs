@@ -11,13 +11,16 @@ public sealed partial class Session : IDisposable
     public Journal History { get; }
     public bool Preview { get; }
     public string Shared { get; }
-    public static string Actor => WindowsIdentity.GetCurrent().Name;
+    public static string Actor { get { using var id = WindowsIdentity.GetCurrent(); return id.Name; } }
     public static bool Member()
     {
         using var account = WindowsIdentity.GetCurrent();
         return new WindowsPrincipal(account).IsInRole(Environment.MachineName + @"\PanelForgeMaintainers");
     }
-    public bool Maintainer => Project.Simulation || (!Preview && Member());
+    readonly Func<bool> authorized;
+    public bool Maintainer => Project.Simulation || (!Preview && authorized());
+    public bool Writing => !busy.IsEmpty;
+    public object? Connection(Tag t) => Project.Simulation ? this : links.GetValueOrDefault(Project.Devices.Single(x => x.Id == t.Device).Channel);
     public static string Site(Project p) => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PanelForge", p.Id);
     public static string Local(Project p) => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PanelForge", p.Id, p.Simulation ? "simulation" : "field");
     public ConcurrentDictionary<string, Sample> Values { get; } = new();
@@ -42,11 +45,14 @@ public sealed partial class Session : IDisposable
     public DateTimeOffset At => Project.Simulation ? epoch.AddMilliseconds(Now) : DateTimeOffset.UtcNow;
     public volatile string Fault = "";
     public Session(Project p, bool preview = false, string? directory = null)
+        : this(p, preview, directory, Member, Site(p)) { }
+    internal Session(Project p, bool preview, string? directory, Func<bool> authorize, string site)
     {
+        authorized = authorize;
         if (p.Errors() is { Count: > 0 } issues) throw new InvalidDataException(string.Join("\n", issues));
         Project = p; Preview = preview;
         string folder = directory ?? Local(p);
-        Shared = p.Simulation ? folder : Site(p);
+        Shared = p.Simulation ? folder : site;
         History = new Journal(folder, p); alerts = History.Alerts();
         foreach (var t in p.Tags) Values[t.Id] = new(t.Id, null, Quality.未初始化, At, 0);
         foreach (var d in p.Devices) Status[d.Id] = "未连接";
@@ -103,7 +109,7 @@ public sealed partial class Session : IDisposable
                     Publish(t, null, Quality.过期);
             if (Now >= nextLog)
             {
-                History.Log(Project.Tags.Where(t => t.Record).Select(t => Values[t.Id]), At); nextLog = Now + Project.LogMs;
+                History.Log(Project.Tags.Where(t => t.Record).Select(t => Values[t.Id]), At); nextLog += ((Now - nextLog) / Project.LogMs + 1) * Project.LogMs;
             }
         }
     }
@@ -178,7 +184,7 @@ public sealed partial class Session : IDisposable
     }
     readonly ConcurrentDictionary<string, SemaphoreSlim> gates = new();
     SemaphoreSlim Gate(Device d) => gates.GetOrAdd(d.Channel, _ => new(1, 1));
-    public async Task<string> Write(string id, decimal value, decimal expected, string condition = "")
+    public async Task<string> Write(string id, decimal value, decimal expected, string condition = "", object? confirmedConnection = null)
     {
         Tag t = Project.Tags.Single(x => x.Id == id);
         var d = Project.Devices.Single(x => x.Id == t.Device);
@@ -194,7 +200,7 @@ public sealed partial class Session : IDisposable
             var key = Project.Key();
             lock (sync)
             {
-                if (!Maintainer || Get(id) != expected || Pending(t) || !Rules.Evaluate(condition, Get) || History.Error != "" || Fault != "" ||
+                if ((confirmedConnection != null && confirmedConnection != Connection(t)) || !Maintainer || Get(id) != expected || Pending(t) || !Rules.Evaluate(condition, Get) || History.Error != "" || Fault != "" ||
                    (!Project.Simulation && (before == null || before != links.GetValueOrDefault(d.Channel)))) throw new InvalidOperationException("权限、会话、旧值或写入条件已变化，或存在待核对命令");
                 var request = $"{key} {d.Id} {t.Address} {id} {expected} → {value}";
                 Audit(request);
@@ -217,7 +223,8 @@ public sealed partial class Session : IDisposable
             }
             catch (Exception e)
             {
-                if (!Project.Simulation) before?.Dispose();
+                if (!Project.Simulation && d.Tcp) before?.Dispose();
+                try { lock (sync) Audit(key + " 结果未知 " + e.Message); } catch (Exception failure) { Fault = failure.Message; }
                 Publish(t, null, Quality.过期); return "结果未知，请重新读取并核对。" + e.Message;
             }
         }

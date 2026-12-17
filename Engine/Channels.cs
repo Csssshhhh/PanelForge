@@ -37,11 +37,42 @@ public sealed partial class Session
         {
             using var timer = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timer.CancelAfter(d.TimeoutMs);
-            using var cancel = timer.Token.Register(Dispose);
+            using var cancel = d.Tcp ? timer.Token.Register(Dispose) : default;
             var token = timer.Token;
             var q = Modbus.Request(d.Tcp, ++transaction, (byte)d.Station, (byte)fn, (ushort)addr, n);
             if (!d.Tcp) { await Task.Delay(Math.Max(2, (int)Math.Ceiling(39000d / d.Baud)), token); serial!.DiscardInBuffer(); }
             owner.Packet(d, "TX", q, $"功能 {fn:00} 地址 {addr}");
+            if (serial != null)
+            {
+                // A single timed-out station must not tear down a shared RS485 bus.
+                var port = serial;
+                byte[] ReadSerial()
+                {
+                    long deadline = Environment.TickCount64 + d.TimeoutMs;
+                    var response = new byte[260];
+                    void Fill(int from, int length)
+                    {
+                        int end = from + length;
+                        while (from < end)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            long left = deadline - Environment.TickCount64;
+                            if (left <= 0) throw new TimeoutException("从站响应超时");
+                            port.ReadTimeout = (int)left;
+                            from += port.Read(response, from, end - from);
+                        }
+                    }
+                    port.WriteTimeout = d.TimeoutMs;
+                    port.Write(q, 0, q.Length);
+                    Fill(0, 3);
+                    int tail = response[1] >= 128 ? 2 : response[1] == 6 ? 5 : response[2] + 2;
+                    Fill(3, tail);
+                    return response[..(3 + tail)];
+                }
+                var r = await Task.Run(ReadSerial, ct);
+                owner.Packet(d, "RX", r, $"功能 {fn:00} 地址 {addr}");
+                return Modbus.Response(false, q, r);
+            }
             await stream.WriteAsync(q, token);
             byte[] head = new byte[d.Tcp ? 6 : 3]; await stream.ReadExactlyAsync(head, token);
             int length = d.Tcp ? BinaryPrimitives.ReadUInt16BigEndian(head.AsSpan(4)) : head[1] >= 128 ? 2 : head[1] == 6 ? 5 : head[2] + 2;
@@ -105,7 +136,7 @@ public sealed partial class Session
                             next[t.Id] = Now + Math.Max(t.Period, m < 3 ? 100 : Math.Min(30000, 1000 << Math.Min(5, m - 3)));
                             if (m >= 3) Disconnected(d, "离线 " + e.Message);
                             else Status[d.Id] = $"失败 {m}/3 · " + e.Message;
-                            if (d.Tcp || e is not InvalidDataException) throw;
+                            if (d.Tcp || e is not (InvalidDataException or TimeoutException or OperationCanceledException)) throw;
                         }
                         finally { gate.Release(); }
                     }
@@ -120,13 +151,14 @@ public sealed partial class Session
                 link.Dispose();
                 await Task.Delay(devices.Length > 1 ? 50 : delay * 1000, token);
             }
+            catch (Exception) when (token.IsCancellationRequested) { return; }
             finally { links.TryRemove(first.Channel, out _); }
         }
     }
     async Task StreamFrames(Device d, Link link, CancellationToken token)
     {
         var parser = new Framer(d); byte[] block = new byte[8192];
-        var tags = Project.Tags.Where(t => t.Device == d.Id).ToArray();
+
         while (!token.IsCancellationRequested)
         {
             int n = await link.Read(block, token);

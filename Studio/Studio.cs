@@ -35,7 +35,7 @@ public partial class Studio : Window
         view = Scroll(canvas, true); view.Background = B("#DDE5EF"); view.Padding = new(16);
         canvas.VerticalAlignment = VerticalAlignment.Center; canvas.HorizontalAlignment = HorizontalAlignment.Center;
         var brand = Text("◈   PanelForge", 20, White, true); brand.Margin = new(14, 4, 24, 4);
-        var top = Box(Docked(name, left: brand, right: Row(Btn("工程", ProjectMenu, "#2A425E", White), Btn("保存", () => Save(), "#2A425E", White), Btn("设备与点表", Devices, "#2A425E", White), Btn("▷  模拟预览", () => Preview(true)), MainBtn("发布 ZIP", Publish))), Ink, 8);
+        var top = Box(Docked(name, left: brand, right: Row(Btn("工程", ProjectMenu, "#2A425E", White), Btn("保存", () => Save(), "#2A425E", White), Btn("设备与点表", () => Devices(), "#2A425E", White), Btn("▷  模拟预览", () => Preview(true)), MainBtn("发布 ZIP", Publish))), Ink, 8);
         var tools = new WrapPanel().Add(Btn("撤销", () => Travel(undo, redo)), Btn("重做", () => Travel(redo, undo)), Btn("复制", Duplicate), Btn("删除", Remove), Btn("排列", Arrange), Btn("−", () => Zoom(zoom - .1)), zoomText, Btn("＋", () => Zoom(zoom + .1)), Btn("适配", Fit), grid, Btn("属性", () => right!.Visibility = right.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible));
         grid.Click += (_, _) => snap = grid.IsChecked == true;
         var bar = Box(Docked(status, right: Row(Btn("校验", ValidateProject), Btn("真机只读", () => Preview(false))), left: info), White, 4);
@@ -86,7 +86,7 @@ public partial class Studio : Window
             b.Padding = new(2, 10, 2, 10); b.FontSize = 12;
             Drag(b, "kind", k.ToString()); tiles.Add(b);
         }
-        tree.Add(tiles, Docked(Text("数据点", 14, Ink, true), right: Btn("配置", Devices)));
+        tree.Add(tiles, Docked(Text("数据点", 14, Ink, true), right: Btn("配置", () => Devices())));
         foreach (var t in p.Tags)
         {
             var b = Btn(t.Id + "   " + t.Name, () => Insert(Kind.数值, 40, 40, t.Id), Paper);

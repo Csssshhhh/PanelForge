@@ -67,11 +67,13 @@ public sealed class Runtime : Window
         Page(p.Home == "" ? p.Sheets[0].Id : p.Home);
         timer = Timer(100, Refresh);
         Loaded += (_, _) => { Fit(); if (p.Simulation) session.Start(); };
+        Closing += (_, e) => { if (session.Writing) { e.Cancel = true; MessageBox.Show("写入尚未结束，请等待回读"); } };
         Closed += (_, _) => { timer.Stop(); session.Dispose(); };
     }
     public void FastPreview() { if (session.Project.Simulation) session.Speed = 5; }
     void Restart(bool preview)
     {
+        if (session.Writing) throw new InvalidOperationException("请等待回读完成");
         session.Dispose(); connected = false; session = new Session(p, preview); Page(p.Home == "" ? p.Sheets[0].Id : p.Home);
     }
     void Fit()
@@ -122,6 +124,7 @@ public sealed class Runtime : Window
         var dev = new ComboBox { ItemsSource = p.Devices.Select(x => x.Id).Prepend("").ToList(), SelectedIndex = 0, MinWidth = 70 };
         var tag = new ComboBox { ItemsSource = p.Tags.Select(x => x.Id).Prepend("").ToList(), SelectedIndex = 0, MinWidth = 70 };
         IEnumerable<Entry> Filter() => session.History.Query(DateTimeOffset.Parse(from.Text), DateTimeOffset.Parse(to.Text), (string)dev.SelectedItem, (string)tag.SelectedItem);
+        grid.AutoGeneratingColumn += (_, e) => e.Column.Header = e.PropertyName switch { "Time" => "本地时间", "Device" => "设备", "Point" => "点位", "Value" => "数值", "Unit" => "单位", "Quality" => "质量", "Version" => "版本", _ => e.PropertyName };
         void Query() => grid.ItemsSource = Filter().Take(3000).ToArray();
         CancellationTokenSource? ct = null;
         async void Export()
@@ -148,9 +151,26 @@ public sealed class Runtime : Window
             filtered = session.Packets.Reverse().Where(x => x.ToString().Contains(key.Text, StringComparison.OrdinalIgnoreCase)).ToArray();
             grid.ItemsSource = filtered;
         }
+        void Export()
+        {
+            pause.IsChecked = true;
+            var preview = Dialog(w, "报文导出预览", 830, 480);
+            var mask = new CheckBox { Content = "隐藏原始字节和解析值", IsChecked = true, Margin = new(8) };
+            var body = new TextBox { IsReadOnly = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
+            var snapshot = filtered.ToArray();
+            void RefreshText() => body.Text = string.Join("\r\n", snapshot.Select(r => $"{r.Time:O}\t{r.Device}\t{r.Direction}\t" + (mask.IsChecked == true ? "[已隐藏]" : r.Data + "\t" + r.Result)));
+            mask.Click += (_, _) => RefreshText(); RefreshText();
+            preview.Content = Box(Docked(body, mask, Row(MainBtn("保存预览内容", () =>
+            {
+                var f = new SaveFileDialog { Filter = "日志|*.txt", FileName = "packets.txt" };
+                if (f.ShowDialog(preview) == true) { File.WriteAllText(f.FileName, body.Text); preview.Close(); }
+            }), Btn("取消", preview.Close))), White, 12);
+            preview.ShowDialog();
+        }
+        grid.AutoGeneratingColumn += (_, e) => { e.Column.Header = e.PropertyName switch { "Time" => "时间", "Device" => "设备", "Direction" => "方向", "Data" => "原文", "Result" => "解析结果", _ => e.PropertyName }; e.Column.MaxWidth = 350; };
         var t = Timer(700, () => { if (pause.IsChecked != true) Load(); });
         w.Closed += (_, _) => t.Stop();
-        w.Content = Docked(grid, new WrapPanel().Add(Text("过滤通道 / 方向 / 时间 / 结果"), key, pause, Btn("刷新", Load), Btn("复制选中帧", () => { if (grid.SelectedItem is Packet r) Clipboard.SetText(r.Data); })), Text(string.Join("     ", session.Status.Select(v => v.Key + " " + v.Value))));
+        w.Content = Docked(grid, new WrapPanel().Add(Text("过滤通道 / 方向 / 时间 / 结果"), key, pause, Btn("刷新", Load), Btn("导出预览", Export), Btn("复制选中帧", () => { if (grid.SelectedItem is Packet r) Clipboard.SetText(r.Data); })), Text(string.Join("     ", session.Status.Select(v => v.Key + " " + v.Value))));
         Load(); w.ShowDialog();
     }
 }

@@ -86,9 +86,31 @@ public static class Fields
     public static bool Edit(Window owner, Project p, object item, string title, string[]? subset = null)
     {
         var w = Dialog(owner, title, 510, 690);
-        var box = Form(p, item, (k, v) => item.GetType().GetProperty(k)!.SetValue(item, v), subset);
+        var inspector = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(10), LineHeight = 23 };
+        string original = item is Device device ? device.Id : item is Tag point ? point.Id : "";
+        void Inspect()
+        {
+            try
+            {
+                var d = item as Device ?? (item is Tag t ? p.Devices.Find(x => x.Id == t.Device) : null);
+                if (d == null) return;
+                var tags = item is Tag tag ? new[] { tag } : p.Tags.Where(x => x.Device == original);
+                inspector.Foreground = B(Teal);
+                inspector.Text = d.Bus ? "Modbus 寄存器地址从 0 起。\n03 读取保持寄存器\n04 读取输入寄存器\n06 写单个保持寄存器\n\n真机预览仅读取。请核对设备手册后启用写入。" :
+                    $"原始样本\n{d.Sample}\n\n字段  /  偏移  /  原始值 → 工程值\n{Rules.Test(d, tags)}\n\n样本验证通过";
+            }
+            catch (Exception error) { inspector.Foreground = B(Red); inspector.Text = error.Message; }
+        }
+        var box = Form(p, item, (k, v) => { item.GetType().GetProperty(k)!.SetValue(item, v); Inspect(); }, subset);
+        Inspect();
         var bar = Row(MainBtn("应用", () => { if (item is Project model && (model.Width is < 320 or > 8192 || model.Height is < 240 or > 8192)) throw new InvalidDataException("画布尺寸无效"); w.DialogResult = true; }), Btn("取消", w.Close));
         if (item is Device d) bar.Add(Btn("解析样本", () => MessageBox.Show(Rules.Test(d, p.Tags.Where(t => t.Device == d.Id)), "解析结果")));
-        w.Content = Box(Docked(Scroll(box), bottom: bar), White, 16); return w.ShowDialog() == true;
+        Border? side = null;
+        if (item is Device or Tag)
+        {
+            w.Width = Math.Min(845, SystemParameters.WorkArea.Width);
+            side = Box(Scroll(Col(Text("协议与样本", 16, Ink, true), inspector)), Paper, 10, 8); side.Width = Math.Min(w.Width * .4, 320);
+        }
+        w.Content = Box(Docked(Scroll(box), bottom: bar, right: side), White, 16); return w.ShowDialog() == true;
     }
 }

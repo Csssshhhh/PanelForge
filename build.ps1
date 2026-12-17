@@ -22,6 +22,7 @@ New-Item "$root/samples" -ItemType Directory -Force | Out-Null
 Copy-Item samples/* "$root/samples" -Force
 Invoke-Dotnet build Checks -c Release -r win-x64 --no-restore
 Invoke-Dotnet Checks/bin/Release/net10.0-windows/win-x64/Checks.dll $root
+Invoke-Dotnet Checks/bin/Release/net10.0-windows/win-x64/Checks.dll --ui
 if ($Zip) {
     $target=Join-Path $PSScriptRoot 'artifacts/PanelForge-win-x64.zip'
     if (Test-Path -LiteralPath $target) { throw "Archive already exists. Use a new build folder." }

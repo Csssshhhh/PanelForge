@@ -37,7 +37,7 @@ public partial class Studio
         var next = Project.Decode(File.ReadAllText(path));
         if (next.Width is < 320 or > 8192 || next.Height is < 240 or > 8192 || next.Sheets.SelectMany(x => x.Items).Any(x => x.Width < 1 || x.Height < 1 || x.Width > 50000 || x.Height > 50000)) throw new InvalidDataException("画布或控件尺寸错误");
         var work = new Workspace();
-        if (!template && Path.GetFileName(path) == "project.json") work.Open(Path.GetDirectoryName(path)!);
+        if (!template && Path.GetFileName(path) == "project.json") { if (workspace.Folder == Path.GetDirectoryName(path)) { p = next; page = 0; selection.Clear(); undo.Clear(); redo.Clear(); saved = p.Encode(); Rebuild(); Fit(); return; } work.Open(Path.GetDirectoryName(path)!); }
         else next.Id = Project.Key();
         Reset(next, work, work.Folder != null);
     }
@@ -106,7 +106,7 @@ public partial class Studio
     void ExportGroup()
     {
         var dialog = new SaveFileDialog { Filter = "组件|*.pfcomponent" };
-        if (dialog.ShowDialog() == true) File.WriteAllText(dialog.FileName, JsonSerializer.Serialize(new Component(Picked, p.Tags.Where(t => Picked.Any(w => w.Points.Contains(t.Id))).ToList()), Project.Json));
+        if (dialog.ShowDialog() == true) File.WriteAllText(dialog.FileName, JsonSerializer.Serialize(new Component(Picked, p.Tags.Where(t => Picked.Any(w => w.Sources().Contains(t.Id))).ToList()), Project.Json));
     }
     void ImportGroup()
     {
@@ -121,7 +121,15 @@ public partial class Studio
             if (!matches.Contains(id)) throw new InvalidDataException("数据类型、单位或权限不匹配");
             map[port.Id] = id;
         }
-        foreach (var w in c.Items) w.Bind = string.Join(",", w.Points.Select(x => map[x]));
+        foreach (var w in c.Items)
+        {
+            if (w.Sources().Any(x => !map.ContainsKey(x))) throw new InvalidDataException("组件有未声明的点位端口");
+            w.Remap(map);
+            if (w.Kind == Kind.按钮 && w.Action == ActionKind.跳转 && !p.Sheets.Any(s => s.Id == w.Target))
+            {
+                if (!Fields.Edit(this, p, w, "选择导航目标", ["Target"])) return;
+            }
+        }
         Paste(c.Items);
     }
     void Remove() { if (Picked.Count > 0) { Remember(); Current.Items.RemoveAll(w => selection.Contains(w.Id) && !w.Locked); Rebuild(); } }
@@ -146,7 +154,7 @@ public partial class Studio
     }
     void ValidateProject()
     {
-        var errors = p.Errors(); MessageBox.Show(errors.Count > 0 ? string.Join("\n", errors) : "全部检查通过", "工程检查");
+        Report();
     }
     void Preview(bool sim)
     {
@@ -159,10 +167,8 @@ public partial class Studio
         {
             if (p.Errors().Count > 0) { ValidateProject(); return; }
             if ((workspace.Folder == null || saved != p.Encode()) && !Save()) return;
-            var mode = MessageBox.Show("是 — 模拟包，离线运行\n否 — 现场包，连接真实设备\n取消 — 返回设计器", "选择发布类型", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Yes);
-            if (mode == MessageBoxResult.Cancel) return;
-            var model = Project.Clone(p); model.Simulation = mode == MessageBoxResult.Yes;
-            var f = new SaveFileDialog { Filter = "ZIP|*.zip", FileName = $"{p.Name}-{p.Version}-{(model.Simulation ? "sim" : "field")}.zip" };
+            var model = ReleaseOptions(); if (model == null) return;
+            var f = new SaveFileDialog { Filter = "ZIP|*.zip", FileName = $"{model.Name}-{model.Version}-{(model.Simulation ? "sim" : "field")}.zip" };
             if (f.ShowDialog(this) != true) return;
             using var ct = new CancellationTokenSource();
             var dialog = Dialog(this, "发布", 430, 160);
@@ -174,7 +180,7 @@ public partial class Studio
                 await Task.Run(() => Pack.Build(model, Path.Combine(AppContext.BaseDirectory, "runtime"), f.FileName, ct.Token));
             }
             finally { IsEnabled = true; dialog.Close(); }
-            MessageBox.Show("已生成并自检通过\n" + f.FileName);
+            ShowPackage(f.FileName, model.Simulation);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { Error(ex); }

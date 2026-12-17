@@ -73,8 +73,9 @@ public class Card : Border
             }
             if (live.Get(tag.Id) is not decimal old || !decimal.TryParse(input.Text, out var v)) throw new InvalidDataException("输入错误或值已过期");
             tag.Encode(v);
+            var confirmed = live.Connection(tag) ?? throw new InvalidOperationException("会话已断开");
             if (!Ask($"{(project.Simulation ? "模拟" : "真实设备")}    {tag.Device} / 地址 {tag.Address}\n{tag.Name}    {old} → {v} {tag.Unit}")) return;
-            MessageBox.Show(await live.Write(tag.Id, v, old, w.Condition), "写入结果");
+            MessageBox.Show(await live.Write(tag.Id, v, old, w.Condition, confirmed), "写入结果");
         }
         catch (Exception ex) { Error(ex); }
     }

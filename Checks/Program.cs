@@ -28,8 +28,10 @@ static class Checks
     static int Main(string[] args)
     {
         Ui.App();
+        if (args.Length == 3 && args[0] == "--load") return LoadProbe.Run(int.Parse(args[1]), args[2]);
         try
         {
+            if (args.Contains("--ui")) { DesignerCheck.Test(Check); return 0; }
             var p = Project.Demo();
             Check(p.Errors().Count == 0, "示例配置有效");
             Check(Project.Decode(p.Encode()).Encode() == p.Encode(), "工程可逆序列化");
@@ -42,10 +44,17 @@ static class Checks
             var folder = Path.Combine(work, "workspace");
             using (var ws = new Workspace())
             {
-                ws.Open(folder); ws.Save(p); ws.Save(p, true); ws.Save(p);
-                using var second = new Workspace(); second.Open(folder);
+                ws.Open(folder, false); ws.Save(p); ws.Save(p, true); ws.Save(p);
+                using var second = new Workspace(); second.Open(folder, false);
                 Check(second.ReadOnly && File.Exists(Path.Combine(folder, "project.json.bak")) && File.Exists(Path.Combine(folder, "draft.json")), "独占锁、草稿与备份");
             }
+            var example = new Widget { Bind = "A1,A11", Condition = "A1 > 1 && A11 < 3", VisibleIf = "T1 == 2" };
+            Check(example.Sources().SequenceEqual(new[] { "A1", "A11", "T1" }), "组件端口收集条件依赖");
+            example.Remap(new Dictionary<string, string> { { "A1", "P2" }, { "T1", "B.T1" } });
+            Check(example.Bind == "P2,A11" && example.Condition == "P2 > 1 && A11 < 3" && example.VisibleIf == "B.T1 == 2", "重命名同步迁移引用");
+            var changed = Project.Clone(p.Tags); changed[1].Address = 12;
+            Check(References.Diff(p.Tags, changed).Single().Contains("10 → 12"), "导入前变更明细");
+            Check(p.Impact(["S1"]).Count() == 4, "设备替换预览控件和写入影响");
             var csv = Workspace.Csv(p); var imported = Workspace.Import(p, csv);
             Check(imported.Count == 2 && imported[1].Writable, "点表往返");
             Reject(() => Workspace.Import(p, csv + "\r\n" + csv.Split("\r\n")[1]), "重复 ID 整批拒绝");
@@ -69,6 +78,7 @@ static class Checks
             Check(Session.Groups([new() { Address = 0 }, new() { Address = 1 }, new() { Address = 4 }]).Count() == 2, "仅合并连续区间");
             ReplayChecks(); Simulation(p).GetAwaiter().GetResult();
             Tcp().GetAwaiter().GetResult();
+            WriteChecks().GetAwaiter().GetResult();
             if (args.Length > 0) Package(args[0]).GetAwaiter().GetResult();
             Console.WriteLine($"完成 {count} 项检查"); return 0;
         }
@@ -127,6 +137,60 @@ static class Checks
         await Until(() => s.Get("S1") == 25); Check(true, "TCP 回包解析为 25.0");
         Reject(() => s.Write("S1", 26.5m, 25).GetAwaiter().GetResult(), "真机预览只读");
         client.Close(); await Until(() => s.Get("S1") == null); Check(true, "断线后旧值失效");
+    }
+    static async Task WriteChecks()
+    {
+        using var server = new TcpListener(IPAddress.Loopback, 0); server.Start();
+        var p = Project.Demo(); p.Simulation = false; p.Devices.RemoveAt(0); p.Tags.RemoveAt(0); p.Sheets = [new()];
+        var t = p.Tags[0]; t.Period = 150; t.Expiry = 2500;
+        var d = p.Devices[0]; d.Port = ((IPEndPoint)server.LocalEndpoint).Port;
+        var folder = Path.Combine(work, "field");
+        bool authorized = false;
+        using var s = new Session(p, false, folder, () => authorized, folder);
+        using var timeout = new CancellationTokenSource(15000);
+        var ct = timeout.Token;
+        int writes = 0, raw = 250;
+        async Task Serve()
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                using var client = await server.AcceptTcpClientAsync(ct);
+                var stream = client.GetStream();
+                byte[] q = new byte[12];
+                while (!ct.IsCancellationRequested)
+                {
+                    await stream.ReadExactlyAsync(q, ct);
+                    if (q[7] == 6)
+                    {
+                        Interlocked.Increment(ref writes);
+                        raw = q[10] * 256 + q[11]; if (writes == 2) raw++;
+                        if (writes == 3) break;
+                        await Task.Delay(100, ct);
+                        await stream.WriteAsync(q, ct);
+                    }
+                    else
+                    {
+                        await stream.WriteAsync(new byte[] { q[0], q[1], 0, 0, 0, 5, 1, 3, 2, (byte)(raw >> 8), (byte)raw }, ct);
+                    }
+                }
+            }
+        }
+        var stub = Serve();
+        s.Start(); await Until(() => s.Get(t.Id) == 25);
+        Reject(() => s.Write(t.Id, 26, 25).GetAwaiter().GetResult(), "普通账户未发写包");
+        authorized = true;
+        object? first = s.Connection(t);
+        var pending = s.Write(t.Id, 26.5m, 25);
+        Reject(() => s.Write(t.Id, 26.5m, 25).GetAwaiter().GetResult(), "拦截重复点击");
+        Check((await pending).StartsWith("成功") && raw == 265 && writes == 1, "06 写入后 03 回读");
+        Check((await s.Write(t.Id, 26.6m, 26.5m)).StartsWith("回读冲突") && s.Get(t.Id) == 26.7m, "回读冲突保留实际值");
+        Check((await s.Write(t.Id, 27, 26.7m)).StartsWith("结果未知") && s.Pending(t), "设备执行后丢响应");
+        await Until(() => s.Get(t.Id) == 27);
+        Reject(() => s.Write(t.Id, 28, 27).GetAwaiter().GetResult(), "重连未核对，禁止下一笔写入");
+        s.Resolve(t);
+        Reject(() => s.Write(t.Id, 28, 27, "", first).GetAwaiter().GetResult(), "拒绝失效会话的确认");
+        Check(writes == 3 && !s.Pending(t), "重连无自动重发");
+        timeout.Cancel(); try { await stub; } catch (OperationCanceledException) { }
     }
     static async Task Package(string root)
     {

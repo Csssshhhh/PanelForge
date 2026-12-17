@@ -18,7 +18,7 @@ public sealed class Workspace : IDisposable
         File.WriteAllText(temp, text);
         if (File.Exists(path)) File.Replace(temp, path, path + ".bak"); else File.Move(temp, path);
     }
-    public void Open(string folder)
+    public void Open(string folder, bool trackRecent = true)
     {
         if (Folder == folder) return;
         Directory.CreateDirectory(folder);
@@ -27,6 +27,7 @@ public sealed class Workspace : IDisposable
         catch (IOException) { next = null; }
         catch (UnauthorizedAccessException) { next = null; }
         lease?.Dispose(); Folder = folder; lease = next;
+        if (!trackRecent) return;
         Directory.CreateDirectory(Settings);
         Atomic(Recent, string.Join("\n", (File.Exists(Recent) ? File.ReadAllLines(Recent) : []).Prepend(folder).Distinct().Take(10)));
     }
@@ -111,7 +112,7 @@ public static class Pack
         }
         File.WriteAllText(Path.Combine(stage, "project.json"), p.Encode());
         File.WriteAllText(Path.Combine(stage, "交付说明.txt"), $"{p.Name} v{p.Version}   {(p.Simulation ? "模拟包" : "现场包")}\n解压至空目录，保留全部文件，双击 Host.exe。\n真实设备模式不会自动连接。核对地址、角色及授权范围后再连接。\n" + string.Join("\n", p.Devices.Select(d => $"{d.Id}   {d.Driver}   {d.Endpoint}   {d.Station}")));
-        File.WriteAllText(Path.Combine(stage, "build.json"), JsonSerializer.Serialize(new { p.Id, p.Version, p.Simulation, time = DateTimeOffset.UtcNow, controls = p.Sheets.Sum(s => s.Items.Count), points = p.Tags.Count, errors = issues }, Project.Json));
+        File.WriteAllText(Path.Combine(stage, "build.json"), JsonSerializer.Serialize(new { p.Id, p.Version, p.Simulation, time = DateTimeOffset.UtcNow, controls = p.Sheets.Sum(s => s.Items.Count), points = p.Tags.Count, errors = issues, warnings = p.Warnings() }, Project.Json));
         File.WriteAllText(Path.Combine(stage, "manifest.json"), JsonSerializer.Serialize(Bundle.Inventory(stage), Project.Json));
         using var check = Process.Start(new ProcessStartInfo(Path.Combine(stage, "Host.exe"), "--check") { UseShellExecute = false, WorkingDirectory = stage, CreateNoWindow = true })!;
         await check.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(45), token);
