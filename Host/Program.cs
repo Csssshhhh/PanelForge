@@ -12,7 +12,7 @@ static class Program
             if (p.Errors() is { Count: > 0 } errors) throw new InvalidDataException(string.Join("\n", errors));
             if (args.Contains("--check"))
             {
-                foreach (var w in p.Sheets.SelectMany(s => s.Items)) _ = new Card(p, w);
+                foreach (var w in p.Sheets.SelectMany(s => s.Items)) _ = Widgets.Get(w.Kind).Create(p, w);
                 return 0;
             }
             using var mutex = new Mutex(true, @"Global\PanelForge-" + p.Id + (p.Simulation ? "-sim" : ""), out bool first);

@@ -14,6 +14,7 @@ public partial class Studio : Window
     Workspace workspace = new();
     int page;
     Sheet Current => p.Sheets[page];
+    readonly ListBox issues = new() { Height = 160, Visibility = Visibility.Collapsed, BorderThickness = new(0), Padding = new(6) };
     readonly Canvas canvas = new() { Background = B(Paper), AllowDrop = true };
     readonly StackPanel tree = Col(), inspector = Col();
     readonly TextBlock name = Text("", 13, White, true), status = Text("", 12, Muted), zoomText = Text("", 12, Muted), info = Text("", 13, Muted);
@@ -38,11 +39,18 @@ public partial class Studio : Window
         var top = Box(Docked(name, left: brand, right: Row(Btn("工程", ProjectMenu, "#2A425E", White), Btn("保存", () => Save(), "#2A425E", White), Btn("设备与点表", () => Devices(), "#2A425E", White), Btn("▷  模拟预览", () => Preview(true)), MainBtn("发布 ZIP", Publish))), Ink, 8);
         var tools = new WrapPanel().Add(Btn("撤销", () => Travel(undo, redo)), Btn("重做", () => Travel(redo, undo)), Btn("复制", Duplicate), Btn("删除", Remove), Btn("排列", Arrange), Btn("−", () => Zoom(zoom - .1)), zoomText, Btn("＋", () => Zoom(zoom + .1)), Btn("适配", Fit), grid, Btn("属性", () => right!.Visibility = right.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible));
         grid.Click += (_, _) => snap = grid.IsChecked == true;
-        var bar = Box(Docked(status, right: Row(Btn("校验", ValidateProject), Btn("真机只读", () => Preview(false))), left: info), White, 4);
-        var left = Box(Scroll(tree), White, 10); left.Width = 208;
-        right = Box(Scroll(inspector), White, 12); right.Width = 288;
-        Content = Docked(Docked(view, Box(tools, White, 4), left: left, right: right), top, bar);
-        SizeChanged += (_, _) => { right.Visibility = ActualWidth < 1280 ? Visibility.Collapsed : Visibility.Visible; };
+        var bar = Box(Docked(status, right: Row(Btn("问题", () => issues.Visibility = issues.IsVisible ? Visibility.Collapsed : Visibility.Visible), Btn("校验", ValidateProject), Btn("真机只读", () => Preview(false))), left: info), White, 4);
+        var left = Box(Scroll(tree), White, 10); left.Width = 240;
+        right = Box(Scroll(inspector), White, 12); right.Width = 300;
+        issues.MouseDoubleClick += (_, _) => { if (issues.SelectedItem is ListBoxItem { Tag: string text }) LocateIssue(text); };
+        Content = Docked(Docked(view, Box(tools, White, 4), left: left, right: right), top, Col(issues, bar));
+        SizeChanged += (_, _) =>
+        {
+            bool compact = ActualWidth < 1280;
+            if (compact || ActualHeight < 740) issues.Visibility = Visibility.Collapsed;
+            left.Width = compact ? 197 : 240;
+            right.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        };
         view.SizeChanged += (_, _) => { if (!views.ContainsKey(Current.Id)) Fit(); };
         canvas.Drop += DropWidget;
         canvas.MouseLeftButtonDown += StartBox;
@@ -70,6 +78,10 @@ public partial class Studio : Window
         info.Text = $"{p.Devices.Count} 设备    {p.Tags.Count} 点位    {Current.Items.Count} 控件     ";
         var errors = p.Errors(); status.Text = errors.Count == 0 ? "校验通过   ·   拖入控件或数据点，F5 预览" : $"{errors.Count} 个问题   {errors[0]}";
         status.Foreground = B(errors.Count == 0 ? Teal : Red);
+        issues.Items.Clear();
+        foreach (var error in errors) issues.Items.Add(new ListBoxItem { Content = "错误     " + error, Tag = error, Foreground = B(Red) });
+        foreach (var warning in p.Warnings()) issues.Items.Add(new ListBoxItem { Content = "警告     " + warning, Tag = warning, Foreground = B("#925400") });
+        issues.Items.Add(new ListBoxItem { Content = $"信息     格式 v{p.SchemaVersion}    {p.Sheets.Count} 页    {p.Width} × {p.Height}", Foreground = B(Muted) });
     }
     void Rebuild()
     {
@@ -79,18 +91,27 @@ public partial class Studio : Window
         foreach (var sheet in p.Sheets) tree.Add(Btn((p.Home == sheet.Id || p.Home == "" && p.Sheets[0] == sheet ? "⌂   " : "     ") + sheet.Name, () => Switch(p.Sheets.IndexOf(sheet)), sheet == Current ? "#DCF1EE" : White, sheet == Current ? Teal : Ink));
         tree.Add(Btn("管理页面", Pages), Text("控件库", 14, Ink, true));
         var tiles = new UniformGrid { Columns = 2 };
-        string[] symbols = ["123", "●", "↗", "▦", "✎", "▣", "△", "⇄", "T", "▧", "□"];
         foreach (var k in Enum.GetValues<Kind>())
         {
-            var b = Btn(symbols[(int)k] + "  " + k, () => Insert(k, 32 + Current.Items.Count * 8 % 200, 32 + Current.Items.Count * 8 % 200));
+            var b = Btn(Widgets.Get(k).Spec.Glyph + "  " + k, () => Insert(k, 32 + Current.Items.Count * 8 % 200, 32 + Current.Items.Count * 8 % 200));
             b.Padding = new(2, 10, 2, 10); b.FontSize = 12;
             Drag(b, "kind", k.ToString()); tiles.Add(b);
         }
-        tree.Add(tiles, Docked(Text("数据点", 14, Ink, true), right: Btn("配置", () => Devices())));
-        foreach (var t in p.Tags)
+        tree.Add(tiles, Docked(Text("设备与点位", 14, Ink, true), right: Btn("配置", () => Devices())));
+        foreach (var device in p.Devices)
         {
-            var b = Btn(t.Id + "   " + t.Name, () => Insert(Kind.数值, 40, 40, t.Id), Paper);
-            b.HorizontalContentAlignment = HorizontalAlignment.Left; Drag(b, "tag", t.Id); tree.Add(b);
+            var group = Col();
+            var title = Btn($"{device.Id}   {device.Driver}", () => Devices(device.Id), Paper);
+            title.HorizontalContentAlignment = HorizontalAlignment.Left;
+            var expander = new Expander { Header = title, Content = group, IsExpanded = true };
+            foreach (var tag in p.Tags.Where(t => t.Device == device.Id))
+            {
+                var tile = Btn(tag.Id + "   " + tag.Name, () => Devices(tag.Id));
+                tile.HorizontalContentAlignment = HorizontalAlignment.Left;
+                tile.ToolTip = "拖到画布添加控件，单击定位到点表";
+                Drag(tile, "tag", tag.Id); group.Add(tile);
+            }
+            tree.Add(expander);
         }
         tree.Add(Text("图层", 14, Ink, true));
         foreach (var w in Current.Items.AsEnumerable().Reverse()) tree.Add(Btn((w.Locked ? "◆ " : "") + w.Title, () => { selection.Clear(); selection.Add(w.Id); Paint(); }));
@@ -101,7 +122,7 @@ public partial class Studio : Window
         canvas.Children.Clear(); canvas.Width = p.Width; canvas.Height = p.Height;
         foreach (var w in Current.Items)
         {
-            var card = new Card(p, w) { IsHitTestVisible = false };
+            var card = Widgets.Get(w.Kind).Create(p, w); card.IsHitTestVisible = false;
             var holder = new Grid { Width = w.Width, Height = w.Height, Background = Brushes.Transparent, Cursor = w.Locked ? Cursors.Arrow : Cursors.SizeAll, Tag = w };
             holder.Add(card); Canvas.SetLeft(holder, w.X); Canvas.SetTop(holder, w.Y); canvas.Children.Add(holder);
             if (selection.Contains(w.Id))
@@ -127,15 +148,7 @@ public partial class Studio : Window
         }
         var w = list[0];
         inspector.Add(Text(list.Count > 1 ? $"已选 {list.Count} 个控件" : w.Kind + "   /   属性", 16, Ink, true), Text(w.Id, 11, Muted));
-        var keys = new List<string> { "Title", "X", "Y", "Width", "Height", "Color", "Locked", "VisibleIf" };
-        if (w.Kind is Kind.指示灯 or Kind.数值 or Kind.输入框 or Kind.趋势 or Kind.数据表 or Kind.按钮) keys.Add("Bind");
-        if (w.Kind is Kind.数值 or Kind.文本 or Kind.指示灯) keys.Add("FontSize");
-        if (w.Kind == Kind.数值) keys.Add("Digits");
-        if (w.Kind == Kind.指示灯) keys.Add("Threshold");
-        if (w.Kind == Kind.图片) keys.Add("Image");
-        if (w.Kind == Kind.趋势) keys.Add("Seconds");
-        if (w.Kind == Kind.按钮) keys.AddRange(["Target", "Action", "Condition"]);
-        if (w.Kind == Kind.输入框) keys.Add("Condition");
+        var keys = Widgets.Get(w.Kind).Spec.Fields.ToList();
         if (list.Count > 1) keys = ["Color", "Width", "Height", "Locked", "VisibleIf"];
         inspector.Add(Fields.Form(p, w, (k, v) =>
         {
@@ -160,13 +173,13 @@ public partial class Studio : Window
     void Insert(Kind kind, double x, double y, string? bind = null)
     {
         Remember();
-        var w = new Widget { Kind = kind, Title = kind.ToString() };
-        if (kind == Kind.趋势) { w.Width = 550; w.Height = 330; w.Bind = string.Join(",", p.Tags.Take(4).Select(t => t.Id)); }
-        if (kind is Kind.数值 or Kind.指示灯) w.Bind = bind ?? p.Tags.FirstOrDefault()?.Id ?? "";
-        if (kind == Kind.输入框) { w.Bind = p.Tags.FirstOrDefault(t => t.Writable)?.Id ?? ""; w.Width = 350; }
-        if (kind == Kind.按钮) { w.Target = Current.Id; w.Height = 64; }
-        if (kind == Kind.文本) w.Height = 60;
-        if (bind != null) w.Title = p.Tags.First(t => t.Id == bind).Name;
+        var spec = Widgets.Get(kind).Spec;
+        var w = new Widget { Kind = kind, Title = kind.ToString(), Width = Math.Min(spec.Width, p.Width), Height = Math.Min(spec.Height, p.Height) };
+        if (kind == Kind.趋势) w.Bind = string.Join(",", p.Tags.Take(4).Select(t => t.Id));
+        else if (spec.MinBindings == 1) w.Bind = bind ?? p.Tags.FirstOrDefault(t => spec.Allows(w, t))?.Id ?? "";
+        if (kind == Kind.仪表盘) w.Threshold = 80;
+        if (kind == Kind.按钮) w.Target = Current.Id;
+        if (bind != null) { w.Bind = bind; w.Title = p.Tags.First(t => t.Id == bind).Name; }
         w.X = Math.Clamp(Snap(x), 0, Math.Max(0, p.Width - w.Width)); w.Y = Math.Clamp(Snap(y), 0, Math.Max(0, p.Height - w.Height));
         Current.Items.Add(w); selection.Clear(); selection.Add(w.Id); Rebuild();
     }
@@ -183,8 +196,14 @@ public partial class Studio : Window
         if (e.Data.GetData("PanelForge.tag") is string id)
         {
             var hit = Current.Items.LastOrDefault(w => !w.Locked && new Rect(w.X, w.Y, w.Width, w.Height).Contains(pt));
-            if (hit == null) Insert(Kind.数值, pt.X, pt.Y, id);
-            else if (hit.Kind is Kind.数值 or Kind.趋势 or Kind.数据表 or Kind.指示灯 or Kind.输入框)
+            if (hit == null)
+            {
+                var tag = p.Tags.Single(t => t.Id == id);
+                var choices = new List<Kind> { Kind.数值, Kind.仪表盘, Kind.趋势, Kind.指示灯, Kind.数据表 };
+                if (tag.Writable) choices.Add(Kind.输入框);
+                Menu($"绑定 {id} · 选择控件", choices.Select(kind => (kind.ToString(), (Action)(() => Insert(kind, pt.X, pt.Y, id)))).ToArray());
+            }
+            else if (hit.Kind is Kind.数值 or Kind.仪表盘 or Kind.趋势 or Kind.数据表 or Kind.指示灯 or Kind.输入框)
             {
                 if (hit.Kind == Kind.输入框 && !p.Tags.Any(t => t.Id == id && t.Writable)) { MessageBox.Show("该点只读"); return; }
                 if (Ask($"将 {hit.Title} 的绑定从 {hit.Bind} 替换为 {id}？")) { Remember(); hit.Bind = id; Paint(); }

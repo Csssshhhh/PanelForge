@@ -24,7 +24,7 @@ public sealed record Replay(long Offset, string Device, string Data)
 public sealed partial class Session
 {
     Replay[] events = [];
-    readonly Dictionary<string, Framer> parsers = [];
+    readonly Dictionary<string, IStreamDriver> parsers = [];
     long origin;
     int cursor;
     public bool Loop;
@@ -49,18 +49,18 @@ public sealed partial class Session
                 if (Offline[d.Id]) Disconnected(d, "回放断线"); continue;
             }
             if (Offline.GetValueOrDefault(d.Id)) continue;
-            if (!parsers.TryGetValue(d.Id, out var framer)) parsers[d.Id] = framer = new Framer(d);
-            foreach (var frame in framer.Push(Wire.Bytes(entry.Data), Now)) ApplyFrame(d, frame);
+            if (!parsers.TryGetValue(d.Id, out var framer)) parsers[d.Id] = framer = (IStreamDriver)Drivers.Open(d);
+            foreach (var frame in framer.Push(Wire.Bytes(entry.Data), Now)) ApplyFrame(d, framer, frame);
         }
         if (cursor == events.Length && Loop && Now - origin >= events[^1].Offset + 1000) { cursor = 0; origin = Now; parsers.Clear(); }
     }
-    void ApplyFrame(Device d, byte[] frame)
+    void ApplyFrame(Device d, IStreamDriver driver, byte[] frame)
     {
         var tags = Project.Tags.Where(t => t.Device == d.Id).ToArray();
         try
         {
-            Wire.Verify(d, frame);
-            var values = tags.Select(t => (t, v: Wire.Decode(t, frame, t.Address, d.Separator))).ToArray();
+            driver.Verify(frame);
+            var values = tags.Select(t => (t, v: driver.Decode(t, frame))).ToArray();
             foreach (var (t, v) in values) Publish(t, v);
             Status[d.Id] = "在线"; Packet(d, "RX", frame, string.Join(" ", values.Select(x => $"{x.t.Id} [{x.t.Address}]={x.v}")));
         }

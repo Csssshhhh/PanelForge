@@ -7,17 +7,18 @@ namespace PanelForge;
 public class Card : Border
 {
     readonly Widget w;
-    readonly Session? live;
+    readonly IPanelSession? live;
     readonly Project project;
     readonly TextBlock value = Text(""), detail = Text("", 12, Muted);
     readonly Plot? plot;
+    readonly Gauge? gauge;
     readonly Button? submit;
     readonly TextBox input = new() { MinWidth = 88, FontSize = 15 };
     readonly StackPanel rows = Col();
     readonly DataGrid? grid;
     readonly Tag? tag;
     readonly Action<string>? navigate;
-    public Card(Project p, Widget widget, Session? session = null, Action<string>? go = null)
+    public Card(Project p, Widget widget, IPanelSession? session = null, Action<string>? go = null)
     {
         project = p; w = widget; live = session; navigate = go;
         tag = p.Tags.Find(t => t.Id == w.Points.FirstOrDefault());
@@ -34,6 +35,9 @@ public class Card : Border
             case Kind.数值:
             case Kind.指示灯:
                 Child = Docked(value, head, detail); break;
+            case Kind.仪表盘:
+                gauge = new Gauge(w, tag?.Unit ?? "");
+                Child = Docked(gauge, head, detail); break;
             case Kind.趋势:
                 plot = new(w); var freeze = Btn("暂停", () => { });
                 freeze.Click += (_, _) => { plot.Frozen = !plot.Frozen; freeze.Content = plot.Frozen ? "恢复" : "暂停"; };
@@ -100,6 +104,11 @@ public class Card : Border
             value.Text = num == null ? "—" : w.Kind == Kind.指示灯 ? (num >= w.Threshold ? "●  开" : "○  关") : num.Value.ToString("F" + Math.Clamp(w.Digits, 0, 8)) + " " + tag?.Unit;
             detail.Text = item == null ? (tag?.Id ?? "待绑定") : $"{item.Id}   {item.Quality}   {item.At.ToLocalTime():HH:mm:ss}";
         }
+        if (gauge != null)
+        {
+            gauge.Update(num);
+            detail.Text = item == null ? tag?.Id ?? "待绑定" : $"{item.Id}   {item.Quality}   {item.At.ToLocalTime():HH:mm:ss}";
+        }
         if (plot != null && live != null) plot.Push(w.Points.Select(id => live.Values[id]), live.At);
         if (!slow) return;
         if (w.Kind == Kind.输入框) detail.Text = submit!.IsEnabled ? $"允许 {tag?.Min} 至 {tag?.Max} {tag?.Unit}   ·   步长 {tag?.Step}" : "只读或数据无效";
@@ -107,12 +116,12 @@ public class Card : Border
         if (w.Kind == Kind.连接状态)
         {
             rows.Children.Clear();
-            foreach (var d in project.Devices) rows.Add(Text($"●    {d.Id}     {d.Driver}      {live?.Status[d.Id] ?? "待连接"}", 14, live == null || live.Status[d.Id].Contains("在线") ? Teal : Muted));
+            foreach (var d in project.Devices.Where(d => w.FilterDevice == "" || d.Id == w.FilterDevice)) rows.Add(Text($"●    {d.Id}     {d.Driver}      {live?.Status[d.Id] ?? "待连接"}", 14, live == null || live.Status[d.Id].Contains("在线") ? Teal : Muted));
         }
         if (w.Kind == Kind.报警列表)
         {
             rows.Children.Clear();
-            foreach (var a in live?.Alerts.Where(x => x.End == null || x.Ack == "").Take(30) ?? []) rows.Add(Text($"{a.Start.ToLocalTime():HH:mm:ss}    {a.Text}   {(a.End == null ? "活动" : "已恢复")}", 13, Red));
+            foreach (var a in live?.Alerts.Where(x => (x.End == null || x.Ack == "") && (w.FilterDevice == "" || x.Point == "@" + w.FilterDevice || project.Tags.Any(t => t.Id == x.Point && t.Device == w.FilterDevice)) && (w.FilterLevel == "" || x.Text.StartsWith(w.FilterLevel))).Take(30) ?? []) rows.Add(Text($"{a.Start.ToLocalTime():HH:mm:ss}    {a.Text}   {(a.End == null ? "活动" : "已恢复")}", 13, Red));
             if (rows.Children.Count == 0) rows.Add(Text("暂无待处理报警", 14, Muted));
         }
     }

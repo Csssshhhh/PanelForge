@@ -13,7 +13,7 @@ static class Program
             w.Show(); w.UpdateLayout();
             Ui.Shot((FrameworkElement)w.Content, Path.Combine(args[1], "designer.png"));
             var demo = Project.Demo(); demo.Sheets[0].Items.First(x => x.Kind == Kind.趋势).Seconds = 20;
-            var rt = new Runtime(demo, true, Path.Combine(args[1], "demo")); rt.FastPreview();
+            var rt = new Runtime(demo, true, Path.Combine(args[1], "demo-" + Project.Key())); rt.FastPreview();
             rt.Show(); rt.UpdateLayout();
             var t = Ui.Timer(6400, () =>
             {

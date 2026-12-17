@@ -37,10 +37,10 @@ static class Checks
             Check(Project.Decode(p.Encode()).Encode() == p.Encode(), "工程可逆序列化");
             foreach (var k in Enum.GetValues<Kind>())
             {
-                var c = new Card(p, new Widget { Kind = k, Bind = "T1" });
+                var c = Widgets.Get(k).Create(p, new Widget { Kind = k, Bind = "T1" });
                 c.Measure(new Size(340, 180)); c.Arrange(new Rect(0, 0, 340, 180));
             }
-            Check(true, "11 种控件构造与布局");
+            Check(true, "12 种控件构造与布局");
             var folder = Path.Combine(work, "workspace");
             using (var ws = new Workspace())
             {
@@ -77,6 +77,9 @@ static class Checks
             Reject(() => Modbus.Response(true, Modbus.Request(true, 1, 1, 3, 0, 1), Wire.Bytes("00020000000501030200FA")), "过期事务拒绝");
             Check(Session.Groups([new() { Address = 0 }, new() { Address = 1 }, new() { Address = 4 }]).Count() == 2, "仅合并连续区间");
             ReplayChecks(); Simulation(p).GetAwaiter().GetResult();
+            Contracts();
+            LossChecks().GetAwaiter().GetResult();
+            SharedPort().GetAwaiter().GetResult();
             Tcp().GetAwaiter().GetResult();
             WriteChecks().GetAwaiter().GetResult();
             if (args.Length > 0) Package(args[0]).GetAwaiter().GetResult();
@@ -122,6 +125,75 @@ static class Checks
         var samples = reopened.History.Query(DateTimeOffset.Now.AddHours(-1), DateTimeOffset.Now.AddHours(1)).ToList();
         Check(samples.Count > 5 && reopened.Alerts.Length == 3, "记录及报警持久化");
         Journal.Export(Path.Combine(dir, "results.csv"), samples, default); Check(File.ReadAllLines(Path.Combine(dir, "results.csv")).Length == samples.Count + 1, "历史 CSV");
+    }
+    static async Task LossChecks()
+    {
+        var p = Project.Demo(); var start = DateTimeOffset.UtcNow;
+        var sample = new Sample("T1", 25, Quality.有效, start, 1);
+        var dir = Path.Combine(work, "low-space");
+        using (var db = new Journal(dir, p, () => 100, 8))
+        {
+            db.Log([sample], start); db.Log([sample], start.AddSeconds(1));
+            await Until(() => db.CurrentGap?.Count == 2);
+            Check(db.Error.Contains("1 GB") && db.Missing == 2, "低磁盘空间告警与计数");
+        }
+        using (var fresh = new Journal(dir, p))
+        {
+            Check(fresh.CurrentGap?.Count == 2, "重启后保留待归档缺口");
+            fresh.Log([sample], start.AddSeconds(2));
+            await Until(() => fresh.CurrentGap == null);
+            var gap = fresh.Gaps().Single();
+            Check(gap.Count == 2 && gap.Start != gap.Last && fresh.Query(start.AddSeconds(-1), start.AddMinutes(1)).Count() == 1, "恢复后保留缺口起止，未补造记录");
+        }
+        using var block = new ManualResetEventSlim();
+        using var started = new ManualResetEventSlim();
+        using var small = new Journal(Path.Combine(work, "bounded"), p, () => { started.Set(); block.Wait(3000); return long.MaxValue; }, 1);
+        small.Log([sample], start); started.Wait(3000);
+        small.Log([sample], start.AddSeconds(1)); small.Log([sample], start.AddSeconds(2));
+        try { Check(small.Missing == 1 && small.Error.Contains("队列已满"), "历史队列溢出可观测"); } finally { block.Set(); }
+        await Until(() => small.CurrentGap == null);
+        Check(small.Gaps().Single().Count == 1, "队列恢复归档缺口");
+    }
+    static void Contracts()
+    {
+        var p = Project.Demo();
+        p.Devices[1].Contract = 900;
+        Check(p.Errors().Any(m => m.Contains("契约")), "不兼容驱动禁止发布");
+        Reject(() => Drivers.Open(p.Devices[1]), "驱动版本检查");
+        p.Devices[1].Contract = 1;
+        var r = (IPollDriver)Drivers.Open(p.Devices[1]);
+        Reject(() => r.Request(1, 5, 10, 1), "未声明功能码拒绝执行");
+        Check(r.Info.Write && r.Info.Poll && r.Info.Tcp, "驱动能力注册");
+        var a = (IStreamDriver)Drivers.Open(p.Devices[0]);
+        var b = (IStreamDriver)Drivers.Open(p.Devices[0]);
+        a.Push([0xaa, 1], 0); b.Push([0xfd, 0, 0x56], 1);
+        Check(a.Remaining == 2 && b.Remaining == 0 && a.Push([0xfd, 0, 0x56], 2).Count == 1, "会话不共享残帧");
+        var card = p.Sheets[0].Items[1]; card.Kind = Kind.仪表盘; card.Min = 100; card.Max = 80;
+        Check(p.Errors().Any(e => e.Contains("量程")), "仪表盘量程校验");
+        card.Min = 0; card.Contract = 100;
+        Check(p.Errors().Any(e => e.Contains("控件契约")), "未知控件版本禁止发布");
+        var previous = p.Encode().Replace("\"Contract\": 100,", "").Replace("\"Contract\": 1,", "");
+        Check(Project.Decode(previous).Errors().Count == 0, "缺省契约向后兼容");
+    }
+    static async Task SharedPort()
+    {
+        var p = new Project { Simulation = false };
+        for (int unit = 1; unit <= 2; unit++)
+        {
+            var d = new Device { Driver = Driver.ModbusRTU, Id = "station" + unit, Station = unit, TimeoutMs = 65 };
+            p.Devices.Add(d);
+            p.Tags.Add(new Tag { Id = "t" + unit, Device = d.Id, Period = 45, Order = Order.ABCD, Expiry = 800 });
+        }
+        var transport = new SharedBus();
+        using var session = new Session(p, true, Path.Combine(work, "rtu")) { CreateTransport = _ => transport };
+        session.Start();
+        await Until(() => session.Status["station1"].StartsWith("离线") && session.Get("t2") == 2);
+        int previous = transport.Healthy;
+        await Until(() => transport.Healthy >= previous + 3);
+        Check(transport.Opens == 1 && transport.Timeouts == 3 && session.Get("t1") == null, "同口双站超时隔离与降频");
+        transport.Recovered = true;
+        await Until(() => session.Get("t1") == 1);
+        Check(transport.Opens == 1 && session.Get("t2") == 2 && session.Alerts.Any(a => a.Point == "@station1" && a.End != null), "RTU 分片读取后重入及报警恢复");
     }
     static async Task Tcp()
     {
@@ -179,7 +251,7 @@ static class Checks
         s.Start(); await Until(() => s.Get(t.Id) == 25);
         Reject(() => s.Write(t.Id, 26, 25).GetAwaiter().GetResult(), "普通账户未发写包");
         authorized = true;
-        object? first = s.Connection(t);
+        Guid? first = s.Connection(t);
         var pending = s.Write(t.Id, 26.5m, 25);
         Reject(() => s.Write(t.Id, 26.5m, 25).GetAwaiter().GetResult(), "拦截重复点击");
         Check((await pending).StartsWith("成功") && raw == 265 && writes == 1, "06 写入后 03 回读");

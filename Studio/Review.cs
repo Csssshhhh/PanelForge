@@ -19,6 +19,19 @@ public partial class Studio
             Row(MainBtn("确认应用", () => w.DialogResult = true), Btn("取消", w.Close))), White, 16);
         return w.ShowDialog() == true;
     }
+    void LocateIssue(string message)
+    {
+        foreach (var sheet in p.Sheets)
+        {
+            var widget = sheet.Items.FirstOrDefault(x => message.StartsWith(sheet.Name + "/" + x.Title + " [" + x.Id + "] "));
+            if (widget == null) continue;
+            Switch(p.Sheets.IndexOf(sheet)); selection.Add(widget.Id); right.Visibility = Visibility.Visible; Paint();
+            view.ScrollToHorizontalOffset(Math.Max(0, widget.X * zoom - 80)); view.ScrollToVerticalOffset(Math.Max(0, widget.Y * zoom - 80)); return;
+        }
+        var key = message.Split(' ')[0];
+        if (p.Tags.Any(t => t.Id == key) || p.Devices.Any(d => d.Id == key)) Devices(key);
+        else Settings();
+    }
     void Report()
     {
         var w = Dialog(this, "工程校验", 790, 490);
@@ -29,18 +42,7 @@ public partial class Studio
         {
             if (list.SelectedIndex < 0) return;
             string message = messages[list.SelectedIndex]; w.Close();
-            foreach (var sheet in p.Sheets)
-            {
-                var widget = sheet.Items.FirstOrDefault(x => message.StartsWith(sheet.Name + "/" + x.Title + " "));
-                if (widget != null)
-                {
-                    Switch(p.Sheets.IndexOf(sheet)); selection.Add(widget.Id); right.Visibility = Visibility.Visible; Paint();
-                    view.ScrollToHorizontalOffset(Math.Max(0, widget.X * zoom - 80)); view.ScrollToVerticalOffset(Math.Max(0, widget.Y * zoom - 80)); return;
-                }
-            }
-            var key = message.Split(' ')[0];
-            if (p.Tags.Any(t => t.Id == key) || p.Devices.Any(d => d.Id == key)) Devices(key);
-            else Settings();
+            LocateIssue(message);
         }
         list.MouseDoubleClick += (_, _) => Locate();
         w.Content = Box(Docked(list, Text($"{errors.Count} 个错误  /  {warnings.Count} 条提示", 16, errors.Count == 0 ? Teal : Red, true),

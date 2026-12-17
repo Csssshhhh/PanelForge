@@ -10,6 +10,7 @@ public sealed class Runtime : Window
 {
     Session session;
     bool connected;
+    readonly ComboBox speedSelect = new() { ItemsSource = new[] { 1, 2, 5, 10 }, SelectedIndex = 0, Width = 65 };
     readonly Project p;
     readonly List<Card> cards = [];
     readonly Canvas canvas = new() { Background = B(Paper) };
@@ -35,7 +36,7 @@ public sealed class Runtime : Window
         {
             var pause = Btn("暂停模拟", () => { }); pause.Click += (_, _) => { session.Paused = !session.Paused; pause.Content = session.Paused ? "继续模拟" : "暂停模拟"; };
             bar.Add(pause, Btn("单步", () => { session.Paused = true; pause.Content = "继续模拟"; session.Step(500); }));
-            var speed = new ComboBox { ItemsSource = new[] { 1, 2, 5, 10 }, SelectedIndex = 0, Width = 65 };
+            var speed = speedSelect;
             speed.SelectionChanged += (_, _) => session.Speed = (int)speed.SelectedItem;
             var loop = new CheckBox { Content = "循环", VerticalAlignment = VerticalAlignment.Center, Margin = new(6) };
             loop.Click += (_, _) => session.Loop = loop.IsChecked == true;
@@ -70,7 +71,7 @@ public sealed class Runtime : Window
         Closing += (_, e) => { if (session.Writing) { e.Cancel = true; MessageBox.Show("写入尚未结束，请等待回读"); } };
         Closed += (_, _) => { timer.Stop(); session.Dispose(); };
     }
-    public void FastPreview() { if (session.Project.Simulation) session.Speed = 5; }
+    public void FastPreview() { if (session.Project.Simulation) speedSelect.SelectedItem = 5; }
     void Restart(bool preview)
     {
         if (session.Writing) throw new InvalidOperationException("请等待回读完成");
@@ -89,7 +90,7 @@ public sealed class Runtime : Window
         canvas.Children.Clear(); cards.Clear();
         foreach (var w in p.Sheets.First(s => s.Id == id).Items)
         {
-            var card = new Card(p, w, session, Page); cards.Add(card); canvas.Children.Add(card); Canvas.SetLeft(card, w.X); Canvas.SetTop(card, w.Y);
+            var card = Widgets.Get(w.Kind).Create(p, w, session, Page); cards.Add(card); canvas.Children.Add(card); Canvas.SetLeft(card, w.X); Canvas.SetTop(card, w.Y);
         }
     }
     void Refresh()
@@ -100,7 +101,7 @@ public sealed class Runtime : Window
         var db = session.History;
         var message = db.Error + session.Fault;
         status.Foreground = B(message == "" ? Muted : Red);
-        status.Text = $"{session.At.ToLocalTime():HH:mm:ss}    {(message == "" ? "历史库就绪" : message)}   缺失 {db.Missing}    待确认 {session.Alerts.Count(a => a.Ack == "")}    " + string.Join("      ", session.Status.Select(kv => kv.Key + " " + kv.Value));
+        status.Text = $"{session.At.ToLocalTime():HH:mm:ss}    {(message == "" ? "历史库就绪" : message)}   缺失 {db.Missing}    跳过轮询 {session.SkippedPolls}    待确认 {session.Alerts.Count(a => a.Ack == "")}    " + string.Join("      ", session.Status.Select(kv => kv.Key + " " + kv.Value));
         status.ToolTip = status.Text;
     }
     void Alerts()
@@ -125,6 +126,17 @@ public sealed class Runtime : Window
         var tag = new ComboBox { ItemsSource = p.Tags.Select(x => x.Id).Prepend("").ToList(), SelectedIndex = 0, MinWidth = 70 };
         IEnumerable<Entry> Filter() => session.History.Query(DateTimeOffset.Parse(from.Text), DateTimeOffset.Parse(to.Text), (string)dev.SelectedItem, (string)tag.SelectedItem);
         grid.AutoGeneratingColumn += (_, e) => e.Column.Header = e.PropertyName switch { "Time" => "本地时间", "Device" => "设备", "Point" => "点位", "Value" => "数值", "Unit" => "单位", "Quality" => "质量", "Version" => "版本", _ => e.PropertyName };
+        void Loss()
+        {
+            var viewer = Dialog(w, "记录缺口 · UTC 时间", 950, 460);
+            var gaps = session.History.Gaps().ToList();
+            if (session.History.CurrentGap is Journal.Gap open)
+            {
+                gaps.RemoveAll(g => g.Id == open.Id); gaps.Insert(0, open);
+            }
+            viewer.Content = new DataGrid { IsReadOnly = true, ItemsSource = gaps.Select(g => new { 开始 = g.Start, 最后缺失 = g.Last, 数量 = g.Count, 原因 = g.Reason }).ToList() };
+            viewer.ShowDialog();
+        }
         void Query() => grid.ItemsSource = Filter().Take(3000).ToArray();
         CancellationTokenSource? ct = null;
         async void Export()
@@ -137,7 +149,7 @@ public sealed class Runtime : Window
             finally { ct?.Dispose(); ct = null; }
         }
         w.Closed += (_, _) => ct?.Cancel();
-        w.Content = Docked(grid, new WrapPanel().Add(Text("起"), from, Text("止"), to, Text("设备"), dev, Text("点位"), tag, MainBtn("查询", Query), Btn("导出全部", Export), Btn("取消导出", () => ct?.Cancel())), Text("预览最新 3000 条，导出包含筛选范围的全部记录。   " + session.History.Folder));
+        w.Content = Docked(grid, new WrapPanel().Add(Text("起"), from, Text("止"), to, Text("设备"), dev, Text("点位"), tag, MainBtn("查询", Query), Btn("缺口", Loss), Btn("导出全部", Export), Btn("取消导出", () => ct?.Cancel())), Text("预览最新 3000 条，导出包含筛选范围的全部记录。   " + session.History.Folder));
         Query(); w.ShowDialog();
     }
     void Diagnostics()

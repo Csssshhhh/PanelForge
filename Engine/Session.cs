@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace PanelForge;
 
 public record Packet(DateTimeOffset Time, string Device, string Direction, string Data, string Result);
-public sealed partial class Session : IDisposable
+public sealed partial class Session : IDisposable, IPanelSession
 {
     public Project Project { get; }
     public Journal History { get; }
@@ -20,7 +20,10 @@ public sealed partial class Session : IDisposable
     readonly Func<bool> authorized;
     public bool Maintainer => Project.Simulation || (!Preview && authorized());
     public bool Writing => !busy.IsEmpty;
-    public object? Connection(Tag t) => Project.Simulation ? this : links.GetValueOrDefault(Project.Devices.Single(x => x.Id == t.Device).Channel);
+    readonly Guid simulationId = Guid.NewGuid();
+    public Guid? Connection(Tag t) => Project.Simulation ? simulationId : links.GetValueOrDefault(Project.Devices.Single(x => x.Id == t.Device).Channel)?.Id;
+    IReadOnlyDictionary<string, Sample> IPointStore.Values => Values;
+    IReadOnlyDictionary<string, string> IPanelSession.Status => Status;
     public static string Site(Project p) => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PanelForge", p.Id);
     public static string Local(Project p) => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PanelForge", p.Id, p.Simulation ? "simulation" : "field");
     public ConcurrentDictionary<string, Sample> Values { get; } = new();
@@ -184,7 +187,7 @@ public sealed partial class Session : IDisposable
     }
     readonly ConcurrentDictionary<string, SemaphoreSlim> gates = new();
     SemaphoreSlim Gate(Device d) => gates.GetOrAdd(d.Channel, _ => new(1, 1));
-    public async Task<string> Write(string id, decimal value, decimal expected, string condition = "", object? confirmedConnection = null)
+    public async Task<string> Write(string id, decimal value, decimal expected, string condition = "", Guid? confirmedConnection = null)
     {
         Tag t = Project.Tags.Single(x => x.Id == id);
         var d = Project.Devices.Single(x => x.Id == t.Device);
@@ -214,7 +217,7 @@ public sealed partial class Session : IDisposable
                 else
                 {
                     await before!.Exchange(d, 6, t.Address, raw, stop.Token);
-                    actual = Wire.Decode(t, await before.Exchange(d, 3, t.Address, 1, stop.Token), 0);
+                    actual = before.Driver(d).Decode(t, await before.Exchange(d, 3, t.Address, 1, stop.Token), t.Address);
                 }
                 Publish(t, actual);
                 var status = (actual == value ? "成功" : "回读冲突") + " · " + actual + " " + t.Unit;

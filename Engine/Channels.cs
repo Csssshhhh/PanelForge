@@ -1,88 +1,47 @@
 using System.Collections.Concurrent;
-using System.IO.Ports;
-using System.Net.Sockets;
-using System.Buffers.Binary;
-
 namespace PanelForge;
 
 public sealed partial class Session
 {
     readonly ConcurrentDictionary<string, Link> links = new();
-    sealed class Link(Session owner) : IDisposable
+    internal Func<Device, ITransport> CreateTransport { get; init; } = d => d.Tcp ? new TcpTransport() : new PortTransport();
+    long skipped;
+    public long SkippedPolls => Interlocked.Read(ref skipped);
+    sealed class Link(Session owner, ITransport transport, Device[] devices) : IDisposable
     {
-        SerialPort? serial;
-        TcpClient? socket;
-        Stream stream = null!;
+        readonly Dictionary<string, IProtocolDriver> drivers = devices.ToDictionary(x => x.Id, Drivers.Open);
         ushort transaction;
-        public async Task Connect(Device d, CancellationToken ct)
+        public Guid Id { get; } = Guid.NewGuid();
+        public IProtocolDriver Driver(Device device) => drivers[device.Id];
+        public Task Connect(Device d, CancellationToken ct) => transport.Connect(d, ct);
+        public async ValueTask<int> Read(Memory<byte> bytes, CancellationToken ct)
         {
-            if (d.Tcp)
-            {
-                socket = new TcpClient { NoDelay = true };
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(3000);
-                await socket.ConnectAsync(d.Endpoint, d.Port, timeout.Token); stream = socket.GetStream();
-            }
-            else
-            {
-                serial = new SerialPort(d.Endpoint, d.Baud, d.Serial[1] switch { 'O' => Parity.Odd, 'E' => Parity.Even, _ => Parity.None }, d.Serial[0] - '0', d.Serial[2] == '2' ? StopBits.Two : StopBits.One) { ReadTimeout = d.TimeoutMs, WriteTimeout = d.TimeoutMs };
-                serial.Open(); stream = serial.BaseStream;
-            }
+            int n = await transport.Receive(bytes, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return n > 0 ? n : throw new EndOfStreamException("对端关闭");
         }
-        public async Task<int> Read(byte[] data, CancellationToken ct)
+        async Task Fill(Memory<byte> bytes, CancellationToken ct)
         {
-            var n = await stream.ReadAsync(data.AsMemory(), ct);
-            return n == 0 ? throw new EndOfStreamException("对端关闭") : n;
+            while (bytes.Length > 0) bytes = bytes[(await Read(bytes, ct).ConfigureAwait(false))..];
         }
-        public async Task<byte[]> Exchange(Device d, int fn, int addr, ushort n, CancellationToken ct)
+        public async Task<byte[]> Exchange(Device d, int fn, int addr, ushort value, CancellationToken ct)
         {
+            var driver = (IPollDriver)Driver(d);
             using var timer = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timer.CancelAfter(d.TimeoutMs);
-            using var cancel = d.Tcp ? timer.Token.Register(Dispose) : default;
-            var token = timer.Token;
-            var q = Modbus.Request(d.Tcp, ++transaction, (byte)d.Station, (byte)fn, (ushort)addr, n);
-            if (!d.Tcp) { await Task.Delay(Math.Max(2, (int)Math.Ceiling(39000d / d.Baud)), token); serial!.DiscardInBuffer(); }
-            owner.Packet(d, "TX", q, $"功能 {fn:00} 地址 {addr}");
-            if (serial != null)
-            {
-                // A single timed-out station must not tear down a shared RS485 bus.
-                var port = serial;
-                byte[] ReadSerial()
-                {
-                    long deadline = Environment.TickCount64 + d.TimeoutMs;
-                    var response = new byte[260];
-                    void Fill(int from, int length)
-                    {
-                        int end = from + length;
-                        while (from < end)
-                        {
-                            token.ThrowIfCancellationRequested();
-                            long left = deadline - Environment.TickCount64;
-                            if (left <= 0) throw new TimeoutException("从站响应超时");
-                            port.ReadTimeout = (int)left;
-                            from += port.Read(response, from, end - from);
-                        }
-                    }
-                    port.WriteTimeout = d.TimeoutMs;
-                    port.Write(q, 0, q.Length);
-                    Fill(0, 3);
-                    int tail = response[1] >= 128 ? 2 : response[1] == 6 ? 5 : response[2] + 2;
-                    Fill(3, tail);
-                    return response[..(3 + tail)];
-                }
-                var r = await Task.Run(ReadSerial, ct);
-                owner.Packet(d, "RX", r, $"功能 {fn:00} 地址 {addr}");
-                return Modbus.Response(false, q, r);
-            }
-            await stream.WriteAsync(q, token);
-            byte[] head = new byte[d.Tcp ? 6 : 3]; await stream.ReadExactlyAsync(head, token);
-            int length = d.Tcp ? BinaryPrimitives.ReadUInt16BigEndian(head.AsSpan(4)) : head[1] >= 128 ? 2 : head[1] == 6 ? 5 : head[2] + 2;
-            if (length < 2 || length > 254) throw new InvalidDataException("帧长度非法");
-            byte[] bytes = new byte[length]; await stream.ReadExactlyAsync(bytes, token);
-            byte[] all = [.. head, .. bytes];
-            owner.Packet(d, "RX", all, $"功能 {fn:00} 地址 {addr}");
-            return Modbus.Response(d.Tcp, q, all);
+            var request = driver.Request(++transaction, fn, addr, value);
+            owner.Packet(d, "TX", request, $"功能 {fn:00} 地址 {addr}");
+            await transport.Send(request, timer.Token).ConfigureAwait(false);
+            byte[] header = new byte[driver.HeaderSize];
+            await Fill(header, timer.Token).ConfigureAwait(false);
+            int remaining = driver.PayloadSize(header);
+            byte[] response = new byte[header.Length + remaining];
+            header.CopyTo(response, 0);
+            await Fill(response.AsMemory(header.Length), timer.Token).ConfigureAwait(false);
+            owner.Packet(d, "RX", response, $"功能 {fn:00} 地址 {addr}");
+            return driver.Response(request, response);
         }
-        public void Dispose() { socket?.Dispose(); serial?.Dispose(); }
+        public void Dispose() => transport.Dispose();
     }
     public static IEnumerable<Tag[]> Groups(IEnumerable<Tag> tags)
     {
@@ -107,7 +66,7 @@ public sealed partial class Session
         var misses = new Dictionary<string, int>();
         while (!token.IsCancellationRequested)
         {
-            using var link = new Link(this);
+            using var link = new Link(this, CreateTransport(first), devices);
             try
             {
                 await link.Connect(first, token);
@@ -120,15 +79,18 @@ public sealed partial class Session
                     foreach (var (d, tags) in schedule)
                     {
                         var t = tags[0];
-                        if (next.GetValueOrDefault(t.Id) > Now) continue;
+                        long due = next.GetValueOrDefault(t.Id, Now);
+                        if (due > Now) continue;
                         var gate = Gate(d); await gate.WaitAsync(token);
                         try
                         {
                             ushort count = (ushort)(tags.Max(x => x.Address + x.Words) - t.Address);
                             byte[] data = await link.Exchange(d, t.Function, t.Address, count, token);
-                            foreach (var tag in tags) try { Publish(tag, Wire.Decode(tag, data, (tag.Address - t.Address) * 2)); }
+                            foreach (var tag in tags) try { Publish(tag, link.Driver(d).Decode(tag, data, t.Address)); }
                                 catch (Exception) { Publish(tag, null, Quality.无效); }
-                            Status[d.Id] = "在线"; failures = 0; misses[d.Id] = 0; next[t.Id] = Now + t.Period;
+                            Status[d.Id] = "在线"; failures = 0; misses[d.Id] = 0; long late = Math.Max(0, Now - due) / t.Period;
+                            Interlocked.Add(ref skipped, late);
+                            next[t.Id] = due + (late + 1) * t.Period;
                         }
                         catch (Exception e) when (!token.IsCancellationRequested)
                         {
@@ -146,10 +108,11 @@ public sealed partial class Session
             catch (Exception e) when (!token.IsCancellationRequested)
             {
                 int delay = Math.Min(30, 1 << Math.Min(5, failures++));
-                foreach (var d in devices) if (devices.Length == 1 || misses.GetValueOrDefault(d.Id) >= 3)
+                links.TryRemove(first.Channel, out _);
+                foreach (var d in devices)
                     Disconnected(d, $"{delay}s 后重连 · {e.Message}");
                 link.Dispose();
-                await Task.Delay(devices.Length > 1 ? 50 : delay * 1000, token);
+                await Task.Delay(delay * 1000, token);
             }
             catch (Exception) when (token.IsCancellationRequested) { return; }
             finally { links.TryRemove(first.Channel, out _); }
@@ -157,13 +120,13 @@ public sealed partial class Session
     }
     async Task StreamFrames(Device d, Link link, CancellationToken token)
     {
-        var parser = new Framer(d); byte[] block = new byte[8192];
+        var parser = (IStreamDriver)link.Driver(d); byte[] block = new byte[8192];
 
         while (!token.IsCancellationRequested)
         {
             int n = await link.Read(block, token);
             int lost = parser.Lost;
-            foreach (var frame in parser.Push(block.AsSpan(0, n), Now)) ApplyFrame(d, frame);
+            foreach (var frame in parser.Push(block.AsSpan(0, n), Now)) ApplyFrame(d, parser, frame);
             if (lost != parser.Lost) Packet(d, "RX", [], "丢弃不同步字节或超时残帧");
         }
     }

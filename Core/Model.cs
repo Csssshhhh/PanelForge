@@ -9,13 +9,14 @@ public enum Framing { Fixed, Delimiter, Length }
 public enum Checksum { None, XOR, CRC16 }
 public enum FieldType { Int16, UInt16, Int32, UInt32, Float32, Bit, Text }
 public enum Order { ABCD, DCBA, CDAB, BADC }
-public enum Kind { 数值, 指示灯, 趋势, 数据表, 输入框, 按钮, 报警列表, 连接状态, 文本, 图片, 容器 }
+public enum Kind { 数值, 指示灯, 趋势, 数据表, 输入框, 按钮, 报警列表, 连接状态, 文本, 图片, 容器, 仪表盘 }
 public enum ActionKind { 跳转, 提交, 确认报警 }
 public enum Quality { 未初始化, 有效, 过期, 无效 }
 public enum Wave { 正弦, 阶跃, 固定, 报文 }
 public class Device
 {
     public string Id { get; set; } = "A";
+    public int Contract { get; set; } = 1;
     public Driver Driver { get; set; }
     public string Endpoint { get; set; } = "COM3";
     public int Port { get; set; } = 502;
@@ -40,9 +41,9 @@ public class Device
     public string Sample { get; set; } = "AA 01 FD 00 56";
     public string Source { get; set; } = "";
     public bool AllowOverride { get; set; } = true;
-    [JsonIgnore] public bool Bus => Driver is Driver.ModbusRTU or Driver.ModbusTCP;
-    [JsonIgnore] public bool Tcp => Driver is Driver.ModbusTCP or Driver.TcpFrame;
-    [JsonIgnore] public string Channel => Tcp ? Id : Endpoint.ToUpperInvariant();
+    [JsonIgnore] public bool Bus => Drivers.Describe(Driver).Poll;
+    [JsonIgnore] public bool Tcp => Drivers.Describe(Driver).Tcp;
+    [JsonIgnore] public string Channel => Tcp ? "tcp/" + Id : "serial/" + Endpoint.ToUpperInvariant();
 }
 public class Tag
 {
@@ -87,6 +88,11 @@ public class Tag
 public class Widget
 {
     public string Id { get; set; } = Project.Key();
+    public int Contract { get; set; } = WidgetSpec.Contract;
+    public decimal Min { get; set; }
+    public decimal Max { get; set; } = 100;
+    public string FilterDevice { get; set; } = "";
+    public string FilterLevel { get; set; } = "";
     public Kind Kind { get; set; }
     public string Title { get; set; } = "";
     public string Bind { get; set; } = "";

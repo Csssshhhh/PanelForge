@@ -5,7 +5,6 @@ using System.Text;
 
 namespace PanelForge;
 
-public record Alert(string Key, string Point, string Text, DateTimeOffset Start, DateTimeOffset? End = null, string Ack = "", DateTimeOffset? Confirmed = null);
 public record Entry(string Time, string Device, string Point, string Value, string Unit, string Quality, string Version);
 
 public sealed class Journal : IDisposable
@@ -13,7 +12,21 @@ public sealed class Journal : IDisposable
     static Journal() { SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3()); }
     readonly string connection;
     readonly Project project;
-    readonly Channel<Entry[]> queue = Channel.CreateBounded<Entry[]>(512);
+    readonly Channel<Entry[]> queue;
+    readonly Func<long> freeBytes;
+    readonly Dictionary<string, Tag> tags;
+    readonly object lossGuard = new();
+    Gap? gap;
+    string GapFile => Path.Combine(Folder, "unrecorded-v1.json");
+    public record Gap(string Id, string Start, string Last, long Count, string Reason);
+    public Gap? CurrentGap { get { lock (lossGuard) return gap; } }
+    public IEnumerable<Gap> Gaps()
+    {
+        using var db = Open(); using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT id,start,last,count,reason FROM gaps ORDER BY start DESC LIMIT 1000";
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) yield return new Gap(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetString(4));
+    }
     readonly Task writer;
     public string Folder { get; }
     public volatile string Error = "";
@@ -28,8 +41,12 @@ public sealed class Journal : IDisposable
         for (int i = 0; i < values.Length; i++) cmd.Parameters.AddWithValue("@p" + i, values[i] ?? DBNull.Value);
         cmd.ExecuteNonQuery();
     }
-    public Journal(string folder, Project p)
+    public Journal(string folder, Project p) : this(folder, p, () => new DriveInfo(Path.GetPathRoot(Path.GetFullPath(folder))!).AvailableFreeSpace, 512) { }
+    internal Journal(string folder, Project p, Func<long> available, int capacity)
     {
+        tags = p.Tags.ToDictionary(x => x.Id);
+        freeBytes = available;
+        queue = Channel.CreateBounded<Entry[]>(capacity);
         Folder = folder; project = p; Directory.CreateDirectory(folder);
         connection = new SqliteConnectionStringBuilder { DataSource = Path.Combine(folder, "records-v1.db"), Pooling = false }.ToString();
         using var db = Open();
@@ -39,7 +56,13 @@ public sealed class Journal : IDisposable
             CREATE INDEX IF NOT EXISTS bytime ON history(time,point);
             CREATE TABLE IF NOT EXISTS alerts(id TEXT PRIMARY KEY,body TEXT);
             CREATE TABLE IF NOT EXISTS changes(time TEXT,body TEXT);
+            CREATE TABLE IF NOT EXISTS gaps(id TEXT PRIMARY KEY,start TEXT,last TEXT,count INTEGER,reason TEXT);
             """);
+        if (File.Exists(GapFile))
+        {
+            gap = System.Text.Json.JsonSerializer.Deserialize<Gap>(File.ReadAllText(GapFile));
+            if (gap != null) { Missing = gap.Count; Error = gap.Start + " " + gap.Reason; }
+        }
         Prune(db); writer = Task.Run(Drain);
     }
     void Prune(SqliteConnection db) => Run(db, "DELETE FROM history WHERE time < @p0", DateTime.UtcNow.AddDays(-project.Days).ToString("O"));
@@ -62,28 +85,61 @@ public sealed class Journal : IDisposable
     {
         var batch = samples.Select(s =>
         {
-            var tag = project.Tags.First(t => t.Id == s.Id);
+            var tag = tags[s.Id];
             return new Entry(now.UtcDateTime.ToString("O"), tag.Device, s.Id, s.Value?.ToString(CultureInfo.InvariantCulture) ?? "", tag.Unit, s.Quality.ToString(), project.Version);
         }).ToArray();
-        if (!queue.Writer.TryWrite(batch)) { Interlocked.Add(ref Missing, batch.Length); Error = "记录队列已满 " + now; }
+        if (!queue.Writer.TryWrite(batch)) Lost(batch, "记录队列已满");
+    }
+    void Lost(Entry[] batch, string message)
+    {
+        if (batch.Length == 0) return;
+        lock (lossGuard)
+        {
+            var time = batch[0].Time;
+            gap = gap == null ? new Gap(Project.Key(), time, time, batch.Length, message) :
+                gap with
+                {
+                    Start = string.CompareOrdinal(time, gap.Start) < 0 ? time : gap.Start,
+                    Last = string.CompareOrdinal(time, gap.Last) > 0 ? time : gap.Last,
+                    Count = gap.Count + batch.Length
+                };
+            Interlocked.Add(ref Missing, batch.Length);
+            Error = gap.Start + " " + message;
+            // Best effort sidecar for a clean restart before storage recovers.
+            try
+            {
+                File.WriteAllText(GapFile + ".new", System.Text.Json.JsonSerializer.Serialize(gap));
+                File.Move(GapFile + ".new", GapFile, true);
+            }
+            catch (Exception e) { Error += " · 无法保存缺口 " + e.Message; }
+        }
     }
     async Task Drain()
     {
         var prune = DateTime.UtcNow.AddHours(1);
-        using var db = Open(); string? gap = null;
+        using var db = Open();
         await foreach (var batch in queue.Reader.ReadAllAsync())
         {
             try
             {
-                if (new DriveInfo(Path.GetPathRoot(Path.GetFullPath(Folder))!).AvailableFreeSpace < 1_073_741_824)
-                    throw new IOException("可用空间不足 1 GB");
+                if (freeBytes() < 1_073_741_824) throw new IOException("可用空间不足 1 GB");
                 if (DateTime.UtcNow > prune) { Prune(db); prune = DateTime.UtcNow.AddHours(1); }
                 using var tx = db.BeginTransaction();
                 foreach (var r in batch) Run(db, "INSERT INTO history VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6)", r.Time, r.Device, r.Point, r.Value, r.Unit, r.Quality, r.Version);
-                if (gap != null) Run(db, "INSERT INTO changes VALUES(@p0,@p1)", DateTimeOffset.UtcNow.ToString("O"), $"记录缺失，自 {gap}，累计 {Missing}");
-                tx.Commit(); gap = null; Error = "";
+                var pending = CurrentGap;
+                if (pending != null) Run(db, "INSERT OR REPLACE INTO gaps VALUES(@p0,@p1,@p2,@p3,@p4)", pending.Id, pending.Start, pending.Last, pending.Count, pending.Reason);
+                tx.Commit();
+                if (pending != null) lock (lossGuard)
+                {
+                    if (gap == pending)
+                    {
+                        gap = null;
+                        try { File.WriteAllText(GapFile, "null"); Error = ""; }
+                        catch (Exception e) { Error = "缺口已归档，标志更新失败 " + e.Message; }
+                    }
+                }
             }
-            catch (Exception e) { gap ??= DateTimeOffset.Now.ToString("O"); Error = gap + " " + e.Message; Interlocked.Add(ref Missing, batch.Length); }
+            catch (Exception e) { Lost(batch, e.Message); }
         }
     }
     public IEnumerable<Entry> Query(DateTimeOffset begin, DateTimeOffset end, string device = "", string id = "")
