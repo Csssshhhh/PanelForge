@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="Checks/Checks.csproj" />
+  <Project Path="Controls/Controls.csproj" />
+  <Project Path="Core/Core.csproj" />
+  <Project Path="Engine/Engine.csproj" />
+  <Project Path="Host/Host.csproj" />
+  <Project Path="Studio/Studio.csproj" />
+</Solution>

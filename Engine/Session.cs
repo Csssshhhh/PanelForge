@@ -1,0 +1,232 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Security.Principal;
+using System.Text.Json;
+namespace PanelForge;
+
+public record Packet(DateTimeOffset Time, string Device, string Direction, string Data, string Result);
+public sealed partial class Session : IDisposable
+{
+    public Project Project { get; }
+    public Journal History { get; }
+    public bool Preview { get; }
+    public string Shared { get; }
+    public static string Actor => WindowsIdentity.GetCurrent().Name;
+    public static bool Member()
+    {
+        using var account = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(account).IsInRole(Environment.MachineName + @"\PanelForgeMaintainers");
+    }
+    public bool Maintainer => Project.Simulation || (!Preview && Member());
+    public static string Site(Project p) => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PanelForge", p.Id);
+    public static string Local(Project p) => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PanelForge", p.Id, p.Simulation ? "simulation" : "field");
+    public ConcurrentDictionary<string, Sample> Values { get; } = new();
+    readonly ConcurrentDictionary<string, long> last = new();
+    readonly ConcurrentDictionary<string, decimal> setpoints = new();
+    public ConcurrentDictionary<string, string> Status { get; } = new();
+    public ConcurrentDictionary<string, bool> Offline { get; } = new();
+    readonly ConcurrentQueue<Packet> packets = new();
+    public Packet[] Packets => packets.ToArray();
+    readonly List<Alert> alerts;
+    public Alert[] Alerts { get { lock (sync) return alerts.ToArray(); } }
+    readonly Dictionary<string, long> rising = [];
+    readonly object sync = new();
+    readonly CancellationTokenSource stop = new();
+    readonly List<Task> jobs = [];
+    readonly Stopwatch watch = Stopwatch.StartNew();
+    readonly DateTimeOffset epoch = DateTimeOffset.UtcNow;
+    long seq, virtualTime, nextLog;
+    public volatile bool Paused;
+    public volatile int Speed = 1;
+    public long Now => Project.Simulation ? Interlocked.Read(ref virtualTime) : watch.ElapsedMilliseconds;
+    public DateTimeOffset At => Project.Simulation ? epoch.AddMilliseconds(Now) : DateTimeOffset.UtcNow;
+    public volatile string Fault = "";
+    public Session(Project p, bool preview = false, string? directory = null)
+    {
+        if (p.Errors() is { Count: > 0 } issues) throw new InvalidDataException(string.Join("\n", issues));
+        Project = p; Preview = preview;
+        string folder = directory ?? Local(p);
+        Shared = p.Simulation ? folder : Site(p);
+        History = new Journal(folder, p); alerts = History.Alerts();
+        foreach (var t in p.Tags) Values[t.Id] = new(t.Id, null, Quality.未初始化, At, 0);
+        foreach (var d in p.Devices) Status[d.Id] = "未连接";
+    }
+    public void Packet(Device d, string dir, byte[] bytes, string result)
+    {
+        packets.Enqueue(new(At, d.Id, dir, Convert.ToHexString(bytes), result));
+        while (packets.Count > 2000) packets.TryDequeue(out _);
+    }
+    public void Start()
+    {
+        if (jobs.Count > 0) return;
+        if (!Project.Simulation)
+        {
+            foreach (var g in Project.Devices.GroupBy(d => d.Channel)) jobs.Add(Task.Run(() => RunChannel(g.ToArray(), stop.Token)));
+        }
+        jobs.Add(Task.Run(async () =>
+        {
+            long tick = watch.ElapsedMilliseconds;
+            while (!stop.IsCancellationRequested)
+            {
+                long n = watch.ElapsedMilliseconds;
+                try { if (!Project.Simulation || !Paused) Step((int)Math.Min(500, n - tick) * Speed); }
+                catch (Exception e) { Fault = e.Message; }
+                tick = n; await Task.Delay(20);
+            }
+        }));
+    }
+    public void Step(int ms = 200)
+    {
+        lock (sync)
+        {
+            if (Project.Simulation)
+            {
+                virtualTime += ms; TickReplay();
+                foreach (var d in Project.Devices)
+                {
+                    if (Offline.GetValueOrDefault(d.Id)) { Disconnected(d, "模拟断线"); continue; }
+                    if (events.Any(x => x.Device == d.Id && x.Data is not ("OFF" or "ON"))) continue;
+                    Status[d.Id] = "模拟在线";
+                    foreach (var t in Project.Tags.Where(t => t.Device == d.Id))
+                    {
+                        if (last.TryGetValue(t.Id, out var time) && Now - time < t.Period) continue;
+                        decimal v = t.Base;
+                        if (t.Wave == Wave.正弦) v += t.Amplitude * (decimal)Math.Sin(Now / 4200.0);
+                        if (t.Wave == Wave.阶跃 && Now % 16000 >= 8000) v += t.Amplitude;
+                        if (t.Wave == Wave.报文 && !d.Bus) { var b = Wire.Bytes(d.Sample); Wire.Verify(d, b); v = Wire.Decode(t, b, t.Address, d.Separator); Packet(d, "RX", b, t.Id + "=" + v); }
+                        Publish(t, setpoints.GetValueOrDefault(t.Id, v));
+                    }
+                }
+            }
+            foreach (var t in Project.Tags)
+                if (last.TryGetValue(t.Id, out long time) && Now - time >= (t.Expiry > 0 ? t.Expiry : 3L * t.Period) && Values[t.Id].Quality == Quality.有效)
+                    Publish(t, null, Quality.过期);
+            if (Now >= nextLog)
+            {
+                History.Log(Project.Tags.Where(t => t.Record).Select(t => Values[t.Id]), At); nextLog = Now + Project.LogMs;
+            }
+        }
+    }
+    void Store(Alert a)
+    {
+        int i = alerts.FindIndex(x => x.Key == a.Key);
+        if (i < 0) alerts.Insert(0, a); else alerts[i] = a;
+        try { History.Save(a); } catch (Exception e) { Fault = e.Message; }
+    }
+    public void Confirm(string id)
+    {
+        lock (sync)
+        {
+            var a = alerts.First(x => x.Key == id);
+            if (a.Ack == "") Store(a with { Ack = Actor, Confirmed = At });
+        }
+    }
+    void Disconnected(Device d, string reason)
+    {
+        lock (sync)
+        {
+            Status[d.Id] = reason;
+            foreach (var t in Project.Tags.Where(t => t.Device == d.Id && Values[t.Id].Quality != Quality.过期)) Publish(t, null, Quality.过期);
+            if (!alerts.Any(a => a.Point == "@" + d.Id && a.End == null)) Store(new(Project.Key(), "@" + d.Id, "通信中断 " + d.Id, At));
+        }
+    }
+    public void Publish(Tag t, decimal? value, Quality q = Quality.有效)
+    {
+        lock (sync)
+        {
+            var old = Values[t.Id];
+            if (q == Quality.有效)
+            {
+                last[t.Id] = Now;
+                var link = alerts.FirstOrDefault(a => a.Point == "@" + t.Device && a.End == null);
+                if (link != null) Store(link with { End = At });
+            }
+            var sample = new Sample(t.Id, value, q, q == Quality.有效 ? At : old.At, ++seq);
+            Values[t.Id] = sample;
+            if (old.Quality != q) try { History.Event($"{t.Id} {q}"); } catch (Exception e) { Fault = e.Message; }
+            if (!t.Alarm) return;
+            var active = alerts.FirstOrDefault(a => a.Point == t.Id && a.End == null);
+            if (q != Quality.有效 || value <= t.High) rising.Remove(t.Id);
+            if (q != Quality.有效) return;
+            if (active != null && value <= t.High - t.Hysteresis) Store(active with { End = At });
+            if (active == null && value > t.High)
+            {
+                rising.TryAdd(t.Id, Now);
+                if (Now - rising[t.Id] >= t.HoldMs) Store(new(Project.Key(), t.Id, $"{t.Level} · {t.Name} > {t.High} {t.Unit}", At));
+            }
+        }
+    }
+    public decimal? Get(string id) => Values.TryGetValue(id, out var v) && v.Quality == Quality.有效 ? v.Value : null;
+    readonly ConcurrentDictionary<string, byte> busy = new();
+    string PendingFile(Tag t) => Path.Combine(Shared, "pending-" + t.Id + ".json");
+    public bool Pending(Tag t) => File.Exists(PendingFile(t));
+    void Audit(string info)
+    {
+        Directory.CreateDirectory(Shared);
+        using var file = new FileStream(Path.Combine(Shared, "commands.jsonl"), FileMode.Append, FileAccess.Write, FileShare.Read);
+        file.Write(System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { time = DateTimeOffset.UtcNow, user = Actor, info }) + "\n"));
+        file.Flush(true);
+    }
+    public void Resolve(Tag t)
+    {
+        lock (sync)
+        {
+            if (!Maintainer || !Pending(t) || Get(t.Id) == null || busy.ContainsKey(t.Id)) throw new InvalidOperationException("请等待维护员读取最新值");
+            Audit($"核对 {t.Id}={Get(t.Id)}");
+            File.Move(PendingFile(t), PendingFile(t) + "." + Project.Key() + ".resolved");
+        }
+    }
+    readonly ConcurrentDictionary<string, SemaphoreSlim> gates = new();
+    SemaphoreSlim Gate(Device d) => gates.GetOrAdd(d.Channel, _ => new(1, 1));
+    public async Task<string> Write(string id, decimal value, decimal expected, string condition = "")
+    {
+        Tag t = Project.Tags.Single(x => x.Id == id);
+        var d = Project.Devices.Single(x => x.Id == t.Device);
+        ushort raw = t.Encode(value);
+        var gate = Gate(d);
+        if (!busy.TryAdd(id, 1)) throw new InvalidOperationException("已有待定请求");
+        bool taken = false;
+        try
+        {
+            var before = links.GetValueOrDefault(d.Channel);
+            taken = await gate.WaitAsync(d.TimeoutMs, stop.Token);
+            if (!taken) throw new TimeoutException("通道忙");
+            var key = Project.Key();
+            lock (sync)
+            {
+                if (!Maintainer || Get(id) != expected || Pending(t) || !Rules.Evaluate(condition, Get) || History.Error != "" || Fault != "" ||
+                   (!Project.Simulation && (before == null || before != links.GetValueOrDefault(d.Channel)))) throw new InvalidOperationException("权限、会话、旧值或写入条件已变化，或存在待核对命令");
+                var request = $"{key} {d.Id} {t.Address} {id} {expected} → {value}";
+                Audit(request);
+                using var pending = new FileStream(PendingFile(t), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                JsonSerializer.Serialize(pending, new { request, Actor }); pending.Flush(true);
+            }
+            try
+            {
+                decimal actual = value;
+                if (Project.Simulation) setpoints[id] = value;
+                else
+                {
+                    await before!.Exchange(d, 6, t.Address, raw, stop.Token);
+                    actual = Wire.Decode(t, await before.Exchange(d, 3, t.Address, 1, stop.Token), 0);
+                }
+                Publish(t, actual);
+                var status = (actual == value ? "成功" : "回读冲突") + " · " + actual + " " + t.Unit;
+                lock (sync) { Audit(key + " " + status); File.Move(PendingFile(t), PendingFile(t) + "." + key + ".done"); }
+                return status;
+            }
+            catch (Exception e)
+            {
+                if (!Project.Simulation) before?.Dispose();
+                Publish(t, null, Quality.过期); return "结果未知，请重新读取并核对。" + e.Message;
+            }
+        }
+        finally { if (taken) gate.Release(); busy.TryRemove(id, out _); }
+    }
+    public void Dispose()
+    {
+        stop.Cancel(); foreach (var link in links.Values) link.Dispose();
+        try { Task.WhenAll(jobs).GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
+        History.Dispose(); stop.Dispose();
+    }
+}

@@ -1,0 +1,182 @@
+using System.Windows;
+using System.Windows.Controls;
+using Microsoft.Win32;
+using System.Text.Json;
+using static PanelForge.Ui;
+namespace PanelForge;
+
+public partial class Studio
+{
+    void Menu(string title, params (string, Action)[] actions)
+    {
+        var w = Dialog(this, title, 355, Math.Min(650, actions.Length * 46 + 84));
+        var list = Col(); foreach (var (label, fn) in actions) list.Add(Btn(label, () => { w.Close(); fn(); }));
+        w.Content = Box(Scroll(list)); w.ShowDialog();
+    }
+    bool Discard()
+    {
+        if (saved == p.Encode()) return true;
+        var r = MessageBox.Show("保存当前工程的更改？", Title, MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+        return r == MessageBoxResult.No || r == MessageBoxResult.Yes && Save();
+    }
+    void Reset(Project next, Workspace work, bool clean)
+    {
+        workspace.Dispose(); workspace = work; p = next; page = 0; undo.Clear(); redo.Clear(); views.Clear(); selection.Clear(); saved = clean ? p.Encode() : "";
+        Rebuild(); Fit();
+    }
+    void New(Project model) { if (Discard()) Reset(model, new(), false); }
+    void Open(string? path = null, bool template = false)
+    {
+        if (path == null)
+        {
+            var f = new OpenFileDialog { Filter = "PanelForge 工程|project.json;draft.json;*.json;*.bak" }; if (f.ShowDialog() != true) return; path = f.FileName;
+        }
+        if (!Discard()) return;
+        var draft = Path.Combine(Path.GetDirectoryName(path)!, "draft.json");
+        if (File.GetLastWriteTimeUtc(draft) > File.GetLastWriteTimeUtc(path) && Ask("发现较新的草稿，恢复为新副本？")) path = draft;
+        var next = Project.Decode(File.ReadAllText(path));
+        if (next.Width is < 320 or > 8192 || next.Height is < 240 or > 8192 || next.Sheets.SelectMany(x => x.Items).Any(x => x.Width < 1 || x.Height < 1 || x.Width > 50000 || x.Height > 50000)) throw new InvalidDataException("画布或控件尺寸错误");
+        var work = new Workspace();
+        if (!template && Path.GetFileName(path) == "project.json") work.Open(Path.GetDirectoryName(path)!);
+        else next.Id = Project.Key();
+        Reset(next, work, work.Folder != null);
+    }
+    bool Save(bool copy = false)
+    {
+        if (workspace.Folder == null || copy || workspace.ReadOnly)
+        {
+            var dialog = new OpenFolderDialog { Title = "选择空目录保存工程，请先新建文件夹" };
+            if (dialog.ShowDialog(this) != true) return false;
+            if (Directory.EnumerateFileSystemEntries(dialog.FolderName).Any()) throw new IOException("请选择空目录，避免覆盖其他文件");
+            var next = Project.Clone(p);
+            if (copy || workspace.Folder != null) next.Id = Project.Key();
+            var work = new Workspace(); work.Open(dialog.FolderName); work.Save(next); workspace.Dispose(); workspace = work;
+            p.Id = next.Id; undo.Clear(); redo.Clear();
+        }
+        else workspace.Save(p);
+        saved = p.Encode(); State(); return true;
+    }
+    void ProjectMenu() => Menu("工程", ("新建空白工程", () => New(new() { Name = "新建工程" })), ("双设备试验台", () => New(Project.Demo())),
+        ("打开工程", () => Open()), ("从模板创建", () => Open(null, true)), ("最近工程", () =>
+        {
+            if (!File.Exists(Workspace.Recent)) { MessageBox.Show("暂无工程"); return; }
+            Menu("最近工程", File.ReadAllLines(Workspace.Recent).Select(f => (f, (Action)(() => Open(Path.Combine(f, "project.json"))))).ToArray());
+        }
+    ), ("恢复未保存草稿", () => Open(Path.Combine(Workspace.Settings, "unsaved.json"))), ("另存为", () => Save(true)), ("工程设置", Settings), ("载入界面组件", ImportGroup));
+    void Settings()
+    {
+        var next = Project.Clone(p);
+        if (Fields.Edit(this, p, next, "工程设置")) { Remember(); p = next; Rebuild(); Fit(); }
+    }
+    void Pages() => Menu("页面", ("新建页面", () => NewSheet(false)), ("复制页面", () => NewSheet(true)), ("重命名", () =>
+    {
+        if (Prompt(this, "页面名", Current.Name) is string s && s.Trim() != "") { Remember(); Current.Name = s; Rebuild(); }
+    }
+    ), ("设为首页", () => { Remember(); p.Home = Current.Id; Rebuild(); }
+    ), ("上移", () => Shift(-1)), ("下移", () => Shift(1)), ("删除当前页", () =>
+    {
+        if (p.Sheets.Count < 2 || p.Home == Current.Id || p.Sheets.SelectMany(x => x.Items).Any(w => w.Target == Current.Id)) throw new InvalidOperationException("唯一页面、首页或被引用的页面不能删除");
+        if (Ask("删除 " + Current.Name + "？")) { Remember(); p.Sheets.RemoveAt(page); page = 0; Rebuild(); }
+    }
+    ));
+    void Shift(int sign)
+    {
+        int n = page + sign; if (n < 0 || n >= p.Sheets.Count) return; Remember(); (p.Sheets[page], p.Sheets[n]) = (p.Sheets[n], p.Sheets[page]); page = n; Rebuild();
+    }
+    void NewSheet(bool copy)
+    {
+        if (Prompt(this, "新页面名称", "页面 " + (p.Sheets.Count + 1)) is not string title) return;
+        var s = copy ? Project.Clone(Current) : new Sheet();
+        s.Name = title; s.Id = Project.Key(); foreach (var w in s.Items) { w.Id = Project.Key(); if (w.Target == Current.Id) w.Target = s.Id; }
+        Remember(); p.Sheets.Add(s); Switch(p.Sheets.Count - 1);
+    }
+    void Duplicate() { if (Picked.Count > 0) Paste(Project.Clone(Picked)); }
+    void Paste(List<Widget> list)
+    {
+        Remember(); selection.Clear();
+        var groups = new Dictionary<string, string>();
+        foreach (var w in list)
+        {
+            w.Id = Project.Key(); if (w.Group != "") { groups.TryAdd(w.Group, Project.Key()); w.Group = groups[w.Group]; }
+            w.X = Math.Min(p.Width - w.Width, w.X + 16); w.Y = Math.Min(p.Height - w.Height, w.Y + 16); Current.Items.Add(w); selection.Add(w.Id);
+        }
+        Rebuild();
+    }
+    record Component(List<Widget> Items, List<Tag> Ports);
+    void ExportGroup()
+    {
+        var dialog = new SaveFileDialog { Filter = "组件|*.pfcomponent" };
+        if (dialog.ShowDialog() == true) File.WriteAllText(dialog.FileName, JsonSerializer.Serialize(new Component(Picked, p.Tags.Where(t => Picked.Any(w => w.Points.Contains(t.Id))).ToList()), Project.Json));
+    }
+    void ImportGroup()
+    {
+        var f = new OpenFileDialog { Filter = "组件|*.pfcomponent" }; if (f.ShowDialog() != true) return;
+        var c = JsonSerializer.Deserialize<Component>(File.ReadAllText(f.FileName), Project.Json)!;
+        Dictionary<string, string> map = [];
+        foreach (var port in c.Ports)
+        {
+            var matches = p.Tags.Where(t => t.Unit == port.Unit && (!port.Writable || t.Writable) && t.Type == port.Type).Select(t => t.Id).ToList();
+            var id = Prompt(this, "映射 " + port.Id + " · 可用 " + string.Join(",", matches), matches.Contains(port.Id) ? port.Id : matches.FirstOrDefault() ?? "");
+            if (id == null) return;
+            if (!matches.Contains(id)) throw new InvalidDataException("数据类型、单位或权限不匹配");
+            map[port.Id] = id;
+        }
+        foreach (var w in c.Items) w.Bind = string.Join(",", w.Points.Select(x => map[x]));
+        Paste(c.Items);
+    }
+    void Remove() { if (Picked.Count > 0) { Remember(); Current.Items.RemoveAll(w => selection.Contains(w.Id) && !w.Locked); Rebuild(); } }
+    void Arrange()
+    {
+        var list = Picked.Where(w => !w.Locked).ToList(); if (list.Count == 0) return;
+        void Change(Action fn) { Remember(); fn(); Rebuild(); }
+        void Space(bool horizontal)
+        {
+            if (list.Count < 3) return;
+            var sorted = list.OrderBy(w => horizontal ? w.X : w.Y).ToList();
+            double begin = horizontal ? sorted[0].X : sorted[0].Y;
+            double last = horizontal ? sorted[^1].X + sorted[^1].Width : sorted[^1].Y + sorted[^1].Height;
+            double gap = (last - begin - list.Sum(w => horizontal ? w.Width : w.Height)) / (list.Count - 1);
+            foreach (var w in sorted) { if (horizontal) w.X = begin; else w.Y = begin; begin += gap + (horizontal ? w.Width : w.Height); }
+        }
+        Menu("排列", ("组合", () => Change(() => { var id = Project.Key(); list.ForEach(w => w.Group = id); })), ("解组", () => Change(() => list.ForEach(w => w.Group = ""))),
+            ("左对齐", () => Change(() => list.ForEach(w => w.X = list.Min(q => q.X)))), ("顶对齐", () => Change(() => list.ForEach(w => w.Y = list.Min(q => q.Y)))),
+            ("水平等距", () => Change(() => Space(true))), ("垂直等距", () => Change(() => Space(false))),
+            ("置顶", () => Change(() => { list.ForEach(w => Current.Items.Remove(w)); Current.Items.AddRange(list); })),
+            ("置底", () => Change(() => { list.ForEach(w => Current.Items.Remove(w)); Current.Items.InsertRange(0, list); })));
+    }
+    void ValidateProject()
+    {
+        var errors = p.Errors(); MessageBox.Show(errors.Count > 0 ? string.Join("\n", errors) : "全部检查通过", "工程检查");
+    }
+    void Preview(bool sim)
+    {
+        var model = Project.Clone(p); model.Simulation = sim;
+        new Runtime(model, true) { Owner = this }.ShowDialog();
+    }
+    async void Publish()
+    {
+        try
+        {
+            if (p.Errors().Count > 0) { ValidateProject(); return; }
+            if ((workspace.Folder == null || saved != p.Encode()) && !Save()) return;
+            var mode = MessageBox.Show("是 — 模拟包，离线运行\n否 — 现场包，连接真实设备\n取消 — 返回设计器", "选择发布类型", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Yes);
+            if (mode == MessageBoxResult.Cancel) return;
+            var model = Project.Clone(p); model.Simulation = mode == MessageBoxResult.Yes;
+            var f = new SaveFileDialog { Filter = "ZIP|*.zip", FileName = $"{p.Name}-{p.Version}-{(model.Simulation ? "sim" : "field")}.zip" };
+            if (f.ShowDialog(this) != true) return;
+            using var ct = new CancellationTokenSource();
+            var dialog = Dialog(this, "发布", 430, 160);
+            dialog.Content = Box(Col(Text("正在组装、离线自检并压缩运行包…"), Btn("取消", ct.Cancel)), White, 18);
+            dialog.Closing += (_, _) => ct.Cancel();
+            IsEnabled = false; dialog.Show();
+            try
+            {
+                await Task.Run(() => Pack.Build(model, Path.Combine(AppContext.BaseDirectory, "runtime"), f.FileName, ct.Token));
+            }
+            finally { IsEnabled = true; dialog.Close(); }
+            MessageBox.Show("已生成并自检通过\n" + f.FileName);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Error(ex); }
+    }
+}
