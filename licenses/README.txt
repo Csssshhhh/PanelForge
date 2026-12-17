@@ -13,4 +13,8 @@ SQLitePCLRaw.core and SQLitePCLRaw.provider.winsqlite3
 Copyright 2014-2024 SourceGear, LLC. Apache License 2.0.
 https://github.com/ericsink/SQLitePCL.raw
 
+Third-party notices for Microsoft.NETCore.App.Runtime.win-x64 and
+System.IO.Ports are in DotNet-Notices.txt and Ports-Notices.txt respectively.
+The release inventory is in docs/dependencies-v0.5.0.csv.
+
 Windows supplies winsqlite3.dll. No external SQLite executable is distributed.

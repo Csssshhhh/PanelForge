@@ -38,6 +38,8 @@ ModbusRTU 和 ModbusTCP 支持 03、04 读寄存器和 06 写单个保持寄存�
 
 ## 现场安装
 
+[离线核验指南](docs/OFFLINE-CHECK.md)说明如何在目标机检查运行包哈希、实际加载的运行库以及窗口响应时间。也可从 v0.5.0 发布页下载 [核验工具与记录表](https://github.com/Csssshhhh/PanelForge/releases/download/v0.5.0/PanelForge-verification-v0.5.0.zip)。
+
 [现场部署与回退手册](docs/DEPLOYMENT.md) 包含首次安装、版本切换、权限检查及备份位置。
 
 - 现场包默认只读。发布时逐台勾选许可写入的设备，只有已勾选设备的可写点能由维护员操作。升级前请先在原版本核对未完成命令。
