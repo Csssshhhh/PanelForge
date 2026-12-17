@@ -1,0 +1,17 @@
+{
+  "TargetSeconds": 1800,
+  "Seconds": 1800.07,
+  "Frames": 36004,
+  "Observed": 35999,
+  "P95ms": 151,
+  "Skipped": 0,
+  "Dropped": 0,
+  "Draws": 17994,
+  "Rows": 36020,
+  "Batches": 1801,
+  "PartialBatches": 0,
+  "NonGoodAfterFirst": 0,
+  "MaxHistoryIntervalMs": 1031.5376,
+  "WorkingSetGrowthPct": null,
+  "Findings": []
+}

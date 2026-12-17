@@ -38,8 +38,17 @@ public sealed partial class Session
             byte[] response = new byte[header.Length + remaining];
             header.CopyTo(response, 0);
             await Fill(response.AsMemory(header.Length), timer.Token).ConfigureAwait(false);
-            owner.Packet(d, "RX", response, $"功能 {fn:00} 地址 {addr}");
-            return driver.Response(request, response);
+            try
+            {
+                var payload = driver.Response(request, response);
+                owner.Packet(d, "RX", response, $"功能 {fn:00} 地址 {addr}", request);
+                return payload;
+            }
+            catch (InvalidDataException e)
+            {
+                owner.Packet(d, "RX", response, e.Message, request);
+                throw;
+            }
         }
         public void Dispose() => transport.Dispose();
     }

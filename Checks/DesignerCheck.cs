@@ -87,7 +87,12 @@ static class DesignerCheck
             Click(w, "暂停模拟"); Click(w, "单步");
             Modal(w, "历史", h => { check(Children<DataGrid>(h).Any(), "历史窗口"); Modal(h, "缺口", v => check(Children<DataGrid>(v).Any(), "历史缺口窗口")); });
             Modal(w, "报警", h => check(Children<DataGrid>(h).Any(), "报警窗口"));
-            Modal(w, "诊断", h => check(Children<DataGrid>(h).Any(), "报文诊断窗口"));
+            Modal(w, "诊断", h =>
+            {
+                check(Children<DataGrid>(h).Any(), "报文诊断窗口");
+                h.Width = 1366 / 1.5; h.Height = 768 / 1.5;
+                check(Fits(h, "刷新", "导出预览", "复制选中帧") && Children<ComboBox>(h).Count() >= 2, "诊断筛选和导出在紧凑窗口可达");
+            });
         });
         studio.Close();
     }

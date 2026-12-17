@@ -57,6 +57,7 @@ public class Card : Border
                 {
                     if (w.Action == ActionKind.跳转) navigate?.Invoke(w.Target);
                     else if (w.Action == ActionKind.确认报警) navigate?.Invoke("@alerts");
+                    else if (tag != null && live?.Pending(tag) == true) Send();
                     else if (Prompt(Window.GetWindow(this), "输入新值") is string text) { input.Text = text; Send(); }
                 }); break;
             case Kind.数据表: grid = new DataGrid { IsReadOnly = true, CanUserAddRows = false }; Child = Docked(grid, head); break;
@@ -73,7 +74,11 @@ public class Card : Border
         {
             if (live.Pending(tag))
             {
-                if (Ask($"已核对 {tag.Id} 设备实际值 {live.Get(tag.Id)} {tag.Unit}？")) live.Resolve(tag); return;
+                if (live.Get(tag.Id) is not decimal actual || live.Connection(tag) is not Guid connection)
+                    throw new InvalidOperationException("请连接原设备并等待有效读数");
+                if (Ask($"已核对 {tag.Device} / 地址 {tag.Address}   {tag.Id} 设备实际值 {actual} {tag.Unit}？"))
+                    live.Resolve(tag, actual, connection);
+                return;
             }
             if (live.Get(tag.Id) is not decimal old || !decimal.TryParse(input.Text, out var v)) throw new InvalidDataException("输入错误或值已过期");
             tag.Encode(v);
@@ -93,7 +98,7 @@ public class Card : Border
             {
                 bool write = w.Kind == Kind.输入框 || w.Action == ActionKind.提交;
                 bool pending = tag != null && live.Pending(tag);
-                submit.IsEnabled = Rules.Evaluate(w.Condition, live.Get) && (!write || (live.Maintainer && item?.Quality == Quality.有效));
+                submit.IsEnabled = ((write && pending) || Rules.Evaluate(w.Condition, live.Get)) && (!write || (live.Maintainer && item?.Quality == Quality.有效 && (project.Simulation || pending || project.AuthorizedDevices.Contains(tag!.Device))));
                 if (write) submit.Content = pending ? "核对结果" : w.Kind == Kind.输入框 ? "提交修改" : w.Title;
                 submit.ToolTip = submit.IsEnabled ? null : "无写入权限、数据无效或条件不满足";
             }
@@ -121,7 +126,7 @@ public class Card : Border
         if (w.Kind == Kind.报警列表)
         {
             rows.Children.Clear();
-            foreach (var a in live?.Alerts.Where(x => (x.End == null || x.Ack == "") && (w.FilterDevice == "" || x.Point == "@" + w.FilterDevice || project.Tags.Any(t => t.Id == x.Point && t.Device == w.FilterDevice)) && (w.FilterLevel == "" || x.Text.StartsWith(w.FilterLevel))).Take(30) ?? []) rows.Add(Text($"{a.Start.ToLocalTime():HH:mm:ss}    {a.Text}   {(a.End == null ? "活动" : "已恢复")}", 13, Red));
+            foreach (var a in live?.Alerts.Where(x => (x.End == null || x.Ack == "") && (w.FilterDevice == "" || x.Point == "@" + w.FilterDevice || project.Tags.Any(t => t.Id == x.Point && t.Device == w.FilterDevice)) && (w.FilterLevel == "" || x.Text.StartsWith(w.FilterLevel))).Take(30) ?? []) rows.Add(Text($"{a.Start.ToLocalTime():HH:mm:ss}    {a.Text}   {a.State(live!)}", 13, Red));
             if (rows.Children.Count == 0) rows.Add(Text("暂无待处理报警", 14, Muted));
         }
     }

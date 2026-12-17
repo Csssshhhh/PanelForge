@@ -132,6 +132,7 @@ public class Project
     public int LogMs { get; set; } = 1000;
     public int Days { get; set; } = 7;
     public bool Simulation { get; set; } = true;
+    public List<string> AuthorizedDevices { get; set; } = [];
     public string Icon { get; set; } = "";
     public List<Device> Devices { get; set; } = [];
     public List<Tag> Tags { get; set; } = [];
@@ -143,7 +144,10 @@ public class Project
     public static Project Decode(string json)
     {
         var p = JsonSerializer.Deserialize<Project>(json, Json) ?? throw new InvalidDataException();
-        if (p.SchemaVersion != 1 || p.Sheets.Count == 0) throw new InvalidDataException("工程版本不兼容或缺少页面");
+        if (p.SchemaVersion != 1 || p.Sheets is not { Count: > 0 }) throw new InvalidDataException("工程版本不兼容或缺少页面");
+        if (p.AuthorizedDevices == null || p.Devices == null || p.Tags == null || p.Devices.Any(d => d == null) || p.Tags.Any(t => t == null)
+            || p.Sheets.Any(s => s?.Items == null || s.Items.Any(w => w == null)))
+            throw new InvalidDataException("工程结构无效，请检查设备、点表、页面与控件");
         return p;
     }
     public static Project Demo()

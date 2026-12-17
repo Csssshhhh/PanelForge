@@ -33,6 +33,7 @@ static class Checks
         try
         {
             if (args.Contains("--ui")) { DesignerCheck.Test(Check); return 0; }
+            DeploymentChecks.Run(work, Check, Reject);
             var p = Project.Demo();
             Check(p.Errors().Count == 0, "示例配置有效");
             Check(Project.Decode(p.Encode()).Encode() == p.Encode(), "工程可逆序列化");
@@ -72,6 +73,10 @@ static class Checks
             var delim = new Device { Header = "", End = "0a", Frame = Framing.Delimiter, Check = Checksum.None };
             Check(new Framer(delim).Push("1,2\n3,4\n"u8, 0).Count == 2, "文本结束符");
             Check(new Framer(new() { Frame = Framing.Length }).Push([170, 2, 3, 4], 0).Count == 1, "长度字段");
+            var detail = new Packet(DateTimeOffset.Now, "A", "RX", "AA01FD0056", "").Describe(p);
+            Check(detail.Contains("字节 2–3") && detail.Contains("T1") && detail.Contains("253"), "报文诊断显示数据范围和原值");
+            Reject(() => Workspace.Import(p, csv.Replace("\"Int16\"", "\"999\"")), "CSV 未定义枚举拒绝导入");
+            Reject(() => Project.Decode("{\"Devices\":[null]}"), "工程结构错误明确拒绝");
             var req = Modbus.Request(false, 0, 1, 3, 0, 1);
             Check(Convert.ToHexString(req) == "010300000001840A", "RTU 请求");
             Check(Modbus.Response(false, req, Wire.Bytes("010302000A3843"))[1] == 10, "RTU 响应");
@@ -112,6 +117,8 @@ static class Checks
             var t = p.Tags[0]; t.Wave = Wave.固定; t.Base = 31;
             s.Step(500); s.Step(2000); Check(s.Alerts.Length == 0, "持续不足不触发");
             s.Step(1000); s.Step(1000); Check(s.Alerts.Length == 1, "持续超限不重复");
+            s.Publish(t, null, Quality.无效);
+            Check(s.Alerts[0].State(s).Contains("数据中断") && s.Alerts[0].End == null, "报警在数据中断时不误恢复");
             s.Confirm(s.Alerts[0].Key); t.Base = 29; s.Step(500); Check(s.Alerts[0].End != null && s.Alerts[0].Ack != "", "先确认再恢复");
             t.Base = 31; s.Step(500); s.Step(3000); t.Base = 29; s.Step(500);
             Check(s.Alerts[0].End != null && s.Alerts[0].Ack == "", "先恢复后确认");
@@ -250,6 +257,10 @@ static class Checks
         }
         var stub = Serve();
         s.Start(); await Until(() => s.Get(t.Id) == 25);
+        Check(s.Packets.Any(x => x.Direction == "RX" && x.Describe(p).Contains(t.Id + "   字节 9–10")), "Modbus 诊断关联请求与响应");
+        authorized = true;
+        Reject(() => s.Write(t.Id, 26, 25).GetAwaiter().GetResult(), "现场包默认只读，维护员也不发写包");
+        p.AuthorizedDevices.Add(d.Id); authorized = false;
         Reject(() => s.Write(t.Id, 26, 25).GetAwaiter().GetResult(), "普通账户未发写包");
         authorized = true;
         Guid? first = s.Connection(t);
@@ -260,15 +271,27 @@ static class Checks
         Check((await s.Write(t.Id, 27, 26.7m)).StartsWith("结果未知") && s.Pending(t), "设备执行后丢响应");
         await Until(() => s.Get(t.Id) == 27);
         Reject(() => s.Write(t.Id, 28, 27).GetAwaiter().GetResult(), "重连未核对，禁止下一笔写入");
+        Reject(() => s.Resolve(t, 26.9m, s.Connection(t)), "核对期间值变化不解锁");
+        var changedTag = Project.Clone(t); changedTag.Address++;
+        Reject(() => s.Resolve(changedTag), "换寄存器后不可解除原命令锁");
         s.Resolve(t);
         Reject(() => s.Write(t.Id, 28, 27, "", first).GetAwaiter().GetResult(), "拒绝失效会话的确认");
         Check(writes == 3 && !s.Pending(t), "重连无自动重发");
         timeout.Cancel(); try { await stub; } catch (OperationCanceledException) { }
     }
+    sealed class CancelOnSave(CancellationTokenSource cancel) : IProgress<string>
+    {
+        public void Report(string phase) { if (phase == "保存运行包") cancel.Cancel(); }
+    }
     static async Task Package(string root)
     {
         string zip = Path.Combine(work, "example.zip");
         var model = Project.Demo();
+        using var cancel = new CancellationTokenSource();
+        string logs = Path.Combine(work, "build-logs");
+        try { await Pack.Build(model, Path.Combine(root, "runtime"), zip, cancel.Token, new CancelOnSave(cancel), logs); }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        Check(cancel.IsCancellationRequested && !File.Exists(zip) && !Directory.EnumerateFiles(work, "*.tmp").Any(), "压缩完成后取消，未留下交付包或临时文件");
         await Pack.Build(model, Path.Combine(root, "runtime"), zip, default);
         string dir = Path.Combine(work, "unpacked"); ZipFile.ExtractToDirectory(zip, dir);
         int Run()
@@ -278,6 +301,8 @@ static class Checks
         }
         Check(Run() == 0 && File.Exists(Path.Combine(dir, "coreclr.dll")) && !File.Exists(Path.Combine(dir, "Studio.dll")), "独立运行包自检，无设计器依赖");
         File.AppendAllText(Path.Combine(dir, "project.json"), " "); Check(Run() != 0, "篡改配置被拒绝");
-        Reject(() => Pack.Build(model, Path.Combine(root, "runtime"), zip, default).GetAwaiter().GetResult(), "同名版本拒绝覆盖");
+        var digest = Bundle.Hash(zip);
+        Reject(() => Pack.Build(model, Path.Combine(root, "runtime"), zip, default, logDirectory: logs).GetAwaiter().GetResult(), "同名版本拒绝覆盖");
+        Check(Bundle.Hash(zip) == digest && File.ReadAllText(Directory.EnumerateFiles(logs, "*.log").Single()).Contains("校验工程"), "失败保留上次成功包并记录出错阶段");
     }
 }

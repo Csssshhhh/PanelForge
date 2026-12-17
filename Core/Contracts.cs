@@ -39,12 +39,17 @@ public interface ICommandService
 {
     bool Maintainer { get; }
     bool Pending(Tag tag);
-    void Resolve(Tag tag);
+    void Resolve(Tag tag, decimal? expected = null, Guid? confirmedConnection = null);
     Guid? Connection(Tag tag);
     Task<string> Write(string id, decimal value, decimal expected, string condition = "", Guid? confirmedConnection = null);
 }
 
-public sealed record Alert(string Key, string Point, string Text, DateTimeOffset Start, DateTimeOffset? End = null, string Ack = "", DateTimeOffset? Confirmed = null);
+public sealed record Alert(string Key, string Point, string Text, DateTimeOffset Start, DateTimeOffset? End = null, string Ack = "", DateTimeOffset? Confirmed = null)
+{
+    public string State(IPointStore source) => End != null ? (Ack == "" ? "已恢复待确认" : "已归档") :
+        !Point.StartsWith('@') && source.Get(Point) == null ? "活动 · 数据中断" :
+        Ack == "" ? "活动未确认" : "活动已确认";
+}
 
 public interface IPanelSession : IPointStore, ICommandService
 {

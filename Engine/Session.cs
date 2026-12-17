@@ -4,7 +4,6 @@ using System.Security.Principal;
 using System.Text.Json;
 namespace PanelForge;
 
-public record Packet(DateTimeOffset Time, string Device, string Direction, string Data, string Result);
 public sealed partial class Session : IDisposable, IPanelSession
 {
     public Project Project { get; }
@@ -60,9 +59,9 @@ public sealed partial class Session : IDisposable, IPanelSession
         foreach (var t in p.Tags) Values[t.Id] = new(t.Id, null, Quality.未初始化, At, 0);
         foreach (var d in p.Devices) Status[d.Id] = "未连接";
     }
-    public void Packet(Device d, string dir, byte[] bytes, string result)
+    public void Packet(Device d, string dir, byte[] bytes, string result, byte[]? request = null)
     {
-        packets.Enqueue(new(At, d.Id, dir, Convert.ToHexString(bytes), result));
+        packets.Enqueue(new(At, d.Id, dir, Convert.ToHexString(bytes), result, request == null ? "" : Convert.ToHexString(request)));
         while (packets.Count > 2000) packets.TryDequeue(out _);
     }
     public void Start()
@@ -176,11 +175,40 @@ public sealed partial class Session : IDisposable, IPanelSession
         file.Write(System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { time = DateTimeOffset.UtcNow, user = Actor, info }) + "\n"));
         file.Flush(true);
     }
-    public void Resolve(Tag t)
+    record PendingCommand(string request, string Actor, string Target);
+    string Target(Tag t)
+    {
+        var d = Project.Devices.Single(x => x.Id == t.Device);
+        return JsonSerializer.Serialize(new
+        {
+            Project.Id,
+            Device = d.Id,
+            d.Driver,
+            d.Contract,
+            d.Endpoint,
+            d.Port,
+            d.Station,
+            d.Baud,
+            d.Serial,
+            Point = t.Id,
+            t.Address,
+            t.Function,
+            t.Type,
+            t.Scale,
+            t.Offset,
+            t.Unit,
+            t.Order
+        });
+    }
+    public void Resolve(Tag t, decimal? expected = null, Guid? confirmedConnection = null)
     {
         lock (sync)
         {
             if (!Maintainer || !Pending(t) || Get(t.Id) == null || busy.ContainsKey(t.Id)) throw new InvalidOperationException("请等待维护员读取最新值");
+            if ((expected != null && Get(t.Id) != expected) || (confirmedConnection != null && confirmedConnection != Connection(t)))
+                throw new InvalidOperationException("实际值或连接已变化，请重新核对");
+            if (!Project.Simulation && JsonSerializer.Deserialize<PendingCommand>(File.ReadAllText(PendingFile(t)))?.Target != Target(t))
+                throw new InvalidOperationException("待核对命令属于其他设备或旧版本，请在原版和原端点核对");
             Audit($"核对 {t.Id}={Get(t.Id)}");
             File.Move(PendingFile(t), PendingFile(t) + "." + Project.Key() + ".resolved");
         }
@@ -197,6 +225,7 @@ public sealed partial class Session : IDisposable, IPanelSession
         bool taken = false;
         try
         {
+            if (!Project.Simulation && !Project.AuthorizedDevices.Contains(d.Id)) throw new InvalidOperationException("运行包未授权此设备写入");
             var before = links.GetValueOrDefault(d.Channel);
             taken = await gate.WaitAsync(d.TimeoutMs, stop.Token);
             if (!taken) throw new TimeoutException("通道忙");
@@ -205,10 +234,12 @@ public sealed partial class Session : IDisposable, IPanelSession
             {
                 if ((confirmedConnection != null && confirmedConnection != Connection(t)) || !Maintainer || Get(id) != expected || Pending(t) || !Rules.Evaluate(condition, Get) || History.Error != "" || Fault != "" ||
                    (!Project.Simulation && (before == null || before != links.GetValueOrDefault(d.Channel)))) throw new InvalidOperationException("权限、会话、旧值或写入条件已变化，或存在待核对命令");
-                var request = $"{key} {d.Id} {t.Address} {id} {expected} → {value}";
+                if (!Project.Simulation && Directory.Exists(Shared) && Directory.EnumerateFiles(Shared, "pending-*.json").Any())
+                    throw new InvalidOperationException("工程仍有待核对命令，请在原设备核对后再写入");
+                var request = $"{key} {d.Id} {d.Endpoint} {d.Port} {d.Station} {t.Address} {id} {expected} → {value}";
                 Audit(request);
                 using var pending = new FileStream(PendingFile(t), FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                JsonSerializer.Serialize(pending, new { request, Actor }); pending.Flush(true);
+                JsonSerializer.Serialize(pending, new PendingCommand(request, Actor, Target(t))); pending.Flush(true);
             }
             try
             {

@@ -66,7 +66,7 @@ public sealed class Workspace : IDisposable
             var row = parser.ReadFields()!;
             if (row.Length != head.Length) throw new InvalidDataException($"行 {parser.LineNumber} 列数不符");
             var id = row[Array.IndexOf(head, "Id")];
-            if (!ids.Add(id)) throw new InvalidDataException("重复 ID " + id);
+            if (!ids.Add(id)) throw new InvalidDataException($"第 {ids.Count + 2} 行，重复 ID {id}");
             var t = p.Tags.Find(q => q.Id == id);
             if (t == null) { t = new(); p.Tags.Add(t); }
             for (int i = 0; i < head.Length; i++)
@@ -75,7 +75,9 @@ public sealed class Workspace : IDisposable
                 try
                 {
                     if (prop?.CanWrite != true) throw new InvalidDataException();
-                    prop.SetValue(t, prop.PropertyType.IsEnum ? Enum.Parse(prop.PropertyType, row[i]) : Convert.ChangeType(row[i], prop.PropertyType, System.Globalization.CultureInfo.InvariantCulture));
+                    object value = prop.PropertyType.IsEnum ? Enum.Parse(prop.PropertyType, row[i]) : Convert.ChangeType(row[i], prop.PropertyType, System.Globalization.CultureInfo.InvariantCulture);
+                    if (prop.PropertyType.IsEnum && !Enum.IsDefined(prop.PropertyType, value)) throw new InvalidDataException();
+                    prop.SetValue(t, value);
                 }
                 catch { throw new InvalidDataException($"第 {ids.Count + 1} 行，{head[i]} 无效"); }
             }
@@ -94,13 +96,40 @@ public static class Pack
             try { Directory.Delete(Folder, true); } catch (IOException) { }
         }
     }
-    public static async Task<string> Build(Project source, string template, string destination, CancellationToken token)
+    public static async Task<string> Build(Project source, string template, string destination, CancellationToken token,
+        IProgress<string>? progress = null, string? logDirectory = null)
+    {
+        string phase = "校验工程";
+        void Stage(string step) { phase = step; progress?.Report(step); token.ThrowIfCancellationRequested(); }
+        try
+        {
+            Stage(phase);
+            return await Assemble(source, template, destination, token, Stage);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception e)
+        {
+            string note;
+            try
+            {
+                string logs = logDirectory ?? Path.Combine(Workspace.Settings, "build-logs");
+                Directory.CreateDirectory(logs);
+                string path = Path.Combine(logs, DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Project.Key() + ".log");
+                File.WriteAllText(path, $"{DateTime.UtcNow:O}  {phase}\n{e}");
+                note = "本地日志 " + path;
+            }
+            catch (Exception logError) { note = "本地日志无法保存，" + logError.Message; }
+            throw new IOException($"{phase}失败 · {e.Message}\n{note}", e);
+        }
+    }
+    static async Task<string> Assemble(Project source, string template, string destination, CancellationToken token, Action<string> stageChanged)
     {
         var p = Project.Decode(source.Encode());
         var issues = p.Errors();
         if (issues.Count != 0) throw new InvalidDataException(string.Join("\n", issues));
         if (!File.Exists(Path.Combine(template, "Host.exe"))) throw new IOException("缺少运行模板，请执行 build.ps1");
         if (File.Exists(destination)) throw new IOException("目标版本已存在，请更换文件名");
+        stageChanged("组装运行模板");
         using var scratch = new Scratch();
         string stage = scratch.Folder;
         string temp = destination + "." + Project.Key() + ".tmp";
@@ -110,22 +139,49 @@ public static class Pack
             token.ThrowIfCancellationRequested();
             var target = Path.Combine(stage, Path.GetRelativePath(template, file)); Directory.CreateDirectory(Path.GetDirectoryName(target)!); File.Copy(file, target);
         }
+        stageChanged("生成快照和清单");
         File.WriteAllText(Path.Combine(stage, "project.json"), p.Encode());
-        File.WriteAllText(Path.Combine(stage, "交付说明.txt"), $"{p.Name} v{p.Version}   {(p.Simulation ? "模拟包" : "现场包")}\n解压至空目录，保留全部文件，双击 Host.exe。\n真实设备模式不会自动连接。核对地址、角色及授权范围后再连接。\n" + string.Join("\n", p.Devices.Select(d => $"{d.Id}   {d.Driver}   {d.Endpoint}   {d.Station}")));
-        File.WriteAllText(Path.Combine(stage, "build.json"), JsonSerializer.Serialize(new { p.Id, p.Version, p.Simulation, time = DateTimeOffset.UtcNow, controls = p.Sheets.Sum(s => s.Items.Count), points = p.Tags.Count, errors = issues, warnings = p.Warnings() }, Project.Json));
+        File.WriteAllText(Path.Combine(stage, "交付说明.txt"), $"{p.Name} v{p.Version}   {(p.Simulation ? "模拟包" : "现场包")}\n解压至空目录，保留全部文件，双击 Host.exe。\n工程 ID  {p.Id}\n允许现场写入的设备  {(p.AuthorizedDevices.Count == 0 ? "无" : string.Join("、", p.AuthorizedDevices))}\n真实设备模式不会自动连接。管理员需预设 %ProgramData%\\PanelForge\\{p.Id}，为 PanelForgeMaintainers 本地组授予修改权限，操作员只读。维护员在现场设置中核对设备，执行只读测试后保存。\n升级请保留旧目录和备份，新包首次切换会备份当前账户的历史库。\n" + string.Join("\n", p.Devices.Select(d => $"{d.Id}   {d.Driver}   {d.Endpoint}   {(d.Tcp ? "端口 " + d.Port : "串口 " + d.Baud + " " + d.Serial)}   {(d.Bus ? "站号 " + d.Station : "")}   {(d.AllowOverride ? "可配置" : "固定")}")));
+        File.WriteAllText(Path.Combine(stage, "build.json"), JsonSerializer.Serialize(new { p.Id, p.Version, p.Simulation, p.AuthorizedDevices, time = DateTimeOffset.UtcNow, controls = p.Sheets.Sum(s => s.Items.Count), points = p.Tags.Count, errors = issues, warnings = p.Warnings() }, Project.Json));
         File.WriteAllText(Path.Combine(stage, "manifest.json"), JsonSerializer.Serialize(Bundle.Inventory(stage), Project.Json));
+        stageChanged("离线启动自检");
         using var check = Process.Start(new ProcessStartInfo(Path.Combine(stage, "Host.exe"), "--check") { UseShellExecute = false, WorkingDirectory = stage, CreateNoWindow = true })!;
-        await check.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(45), token);
-        if (check.ExitCode != 0) throw new InvalidDataException("运行包自检失败");
-        using (var archive = ZipFile.Open(temp, ZipArchiveMode.Create))
+        try { await check.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(45), token); }
+        catch (Exception e) when (e is OperationCanceledException or TimeoutException)
         {
-            foreach (var path in Directory.GetFiles(stage, "*", SearchOption.AllDirectories))
+            if (!check.HasExited)
             {
-                token.ThrowIfCancellationRequested();
-                archive.CreateEntryFromFile(path, Path.GetRelativePath(stage, path).Replace('\\', '/'), CompressionLevel.Fastest);
+                try { check.Kill(); } catch (InvalidOperationException) when (check.HasExited) { }
+                await check.WaitForExitAsync();
             }
+            throw;
         }
-        token.ThrowIfCancellationRequested(); File.Move(temp, destination);
-        return destination;
+        if (check.ExitCode != 0) throw new InvalidDataException("运行包自检失败");
+        stageChanged("压缩运行文件");
+        bool owned = false;
+        try
+        {
+            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                owned = true;
+                using var archive = new ZipArchive(file, ZipArchiveMode.Create);
+                foreach (var path in Directory.GetFiles(stage, "*", SearchOption.AllDirectories))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var entry = archive.CreateEntry(Path.GetRelativePath(stage, path).Replace('\\', '/'), CompressionLevel.Fastest);
+                    using var input = File.OpenRead(path);
+                    using var output = entry.Open();
+                    await input.CopyToAsync(output, token);
+                }
+            }
+            stageChanged("保存运行包");
+            File.Move(temp, destination);
+            owned = false;
+            return destination;
+        }
+        finally
+        {
+            if (owned) File.Delete(temp);
+        }
     }
 }

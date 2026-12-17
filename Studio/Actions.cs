@@ -159,7 +159,7 @@ public partial class Studio
     void Preview(bool sim)
     {
         var model = Project.Clone(p); model.Simulation = sim;
-        new Runtime(model, true) { Owner = this }.ShowDialog();
+        new Runtime(model, true, Path.Combine(Session.Local(model), "preview")) { Owner = this }.ShowDialog();
     }
     async void Publish()
     {
@@ -172,17 +172,19 @@ public partial class Studio
             if (f.ShowDialog(this) != true) return;
             using var ct = new CancellationTokenSource();
             var dialog = Dialog(this, "发布", 430, 160);
-            dialog.Content = Box(Col(Text("正在组装、离线自检并压缩运行包…"), Btn("取消", ct.Cancel)), White, 18);
+            var status = Text("准备发布…");
+            var progress = new Progress<string>(step => status.Text = step + "…");
+            dialog.Content = Box(Col(status, Btn("取消", ct.Cancel)), White, 18);
             dialog.Closing += (_, _) => ct.Cancel();
             IsEnabled = false; dialog.Show();
             try
             {
-                await Task.Run(() => Pack.Build(model, Path.Combine(AppContext.BaseDirectory, "runtime"), f.FileName, ct.Token));
+                await Task.Run(() => Pack.Build(model, Path.Combine(AppContext.BaseDirectory, "runtime"), f.FileName, ct.Token, progress));
             }
             finally { IsEnabled = true; dialog.Close(); }
             ShowPackage(f.FileName, model.Simulation);
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { Error(ex); }
+        catch (Exception ex) { MessageBox.Show(ex.Message, "发布失败", MessageBoxButton.OK, MessageBoxImage.Warning); }
     }
 }

@@ -10,6 +10,30 @@ public record Entry(string Time, string Device, string Point, string Value, stri
 public sealed class Journal : IDisposable
 {
     static Journal() { SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3()); }
+    internal static void Backup(string database, string destination)
+    {
+        if (File.Exists(destination)) throw new IOException("备份目标已存在");
+        static SqliteConnection Connect(string name, SqliteOpenMode mode)
+        {
+            var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = name, Pooling = false, Mode = mode }.ToString());
+            db.Open();
+            return db;
+        }
+        using var source = Connect(database, SqliteOpenMode.ReadOnly);
+        CheckVersion(source);
+        using var target = Connect(destination, SqliteOpenMode.ReadWriteCreate);
+        source.BackupDatabase(target);
+        using var check = target.CreateCommand();
+        check.CommandText = "PRAGMA quick_check";
+        if (check.ExecuteScalar() as string != "ok") throw new InvalidDataException("备份历史库完整性检查失败");
+    }
+    static void CheckVersion(SqliteConnection db)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "PRAGMA user_version";
+        if (Convert.ToInt64(cmd.ExecuteScalar()) is not (0 or 1))
+            throw new InvalidDataException("历史库版本不兼容，请使用原运行包。保留当前库，不执行原地迁移");
+    }
     readonly string connection;
     readonly Project project;
     readonly Channel<Entry[]> queue;
@@ -50,8 +74,10 @@ public sealed class Journal : IDisposable
         Folder = folder; project = p; Directory.CreateDirectory(folder);
         connection = new SqliteConnectionStringBuilder { DataSource = Path.Combine(folder, "records-v1.db"), Pooling = false }.ToString();
         using var db = Open();
+        CheckVersion(db);
         Run(db, """
             PRAGMA journal_mode=WAL;
+            PRAGMA user_version=1;
             CREATE TABLE IF NOT EXISTS history(time TEXT,device TEXT,point TEXT,value TEXT,unit TEXT,quality TEXT,version TEXT);
             CREATE INDEX IF NOT EXISTS bytime ON history(time,point);
             CREATE TABLE IF NOT EXISTS alerts(id TEXT PRIMARY KEY,body TEXT);

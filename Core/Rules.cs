@@ -63,6 +63,8 @@ public static class Rules
         Check(p.Sheets.Count > 0 && (p.Home == "" || p.Sheets.Any(x => x.Id == p.Home)), "缺少首页");
         Ids(p.Sheets.Select(x => x.Id), "页面"); Ids(p.Devices.Select(x => x.Id), "设备"); Ids(p.Tags.Select(x => x.Id), "点位");
         Ids(p.Sheets.SelectMany(x => x.Items).Select(x => x.Id), "控件");
+        foreach (string id in p.AuthorizedDevices)
+            Check(p.Tags.Any(t => t.Device == id && t.Writable), id + " 未配置可写点，不能授予现场写入权限");
         if (p.Devices.Any(d => !Enum.IsDefined(d.Driver))) return ["未知设备驱动"];
         foreach (var d in p.Devices) Check(Drivers.Describe(d.Driver).Contract == d.Contract, d.Id + " 驱动契约版本不兼容");
         foreach (var g in p.Devices.GroupBy(d => d.Channel, StringComparer.OrdinalIgnoreCase))
@@ -71,6 +73,7 @@ public static class Rules
         }
         foreach (var d in p.Devices)
         {
+            Check(Enum.IsDefined(d.Check) && Enum.IsDefined(d.Frame), d.Id + " 分帧或校验模式无效");
             Check(d.TimeoutMs is >= 50 and <= 60000 && (d.Tcp ? Uri.CheckHostName(d.Endpoint) != UriHostNameType.Unknown && d.Port is >= 1 and <= 65535 :
                 Regex.IsMatch(d.Endpoint, @"^COM[1-9]\d*$", RegexOptions.IgnoreCase) && d.Baud > 0 && Regex.IsMatch(d.Serial, "^[78][NEO][12]$")), d.Id + " 连接参数错误");
             if (d.Bus) Check(d.Station >= 1 && d.Station <= (d.Tcp ? 255 : 247), d.Id + " 站号越界");
@@ -85,6 +88,7 @@ public static class Rules
         {
             var d = p.Devices.Find(x => x.Id == t.Device);
             if (d == null) { errors.Add(t.Id + " 缺少设备 " + t.Device); continue; }
+            Check(Enum.IsDefined(t.Type) && Enum.IsDefined(t.Order) && Enum.IsDefined(t.Wave), t.Id + " 数据类型、字节序或模拟模式无效");
             Check(t.Address >= 0 && t.Period is >= 20 and <= 3600000 && t.Expiry >= 0 && t.Bit is >= 0 and < 16 && t.HoldMs >= 0 && t.Hysteresis >= 0, t.Id + " 周期、位号、地址或报警参数无效");
             if (d.Bus) Check(t.Type != FieldType.Text && t.Function is 3 or 4 && t.Address <= 65536 - t.Words, t.Id + " 寄存器范围或类型错误");
             if (t.Writable) Check(Drivers.Describe(d.Driver).Write && t.Function == 3 && t.Type is FieldType.UInt16 or FieldType.Int16 && t.Min < t.Max && t.Step > 0 && t.Scale != 0, t.Id + " 只允许写 03 区的单寄存器整数，需配置限幅与步长");
@@ -92,6 +96,7 @@ public static class Rules
         foreach (var sheet in p.Sheets) foreach (var w in sheet.Items)
         {
             var key = sheet.Name + "/" + w.Title + " [" + w.Id + "] ";
+            Check(Enum.IsDefined(w.Action), key + "按钮动作无效");
             Check(w.X >= 0 && w.Y >= 0 && w.Width >= 32 && w.Height >= 24 && w.X + w.Width <= p.Width && w.Y + w.Height <= p.Height, key + "控件越界");
             Check(w.Digits is >= 0 and <= 8 && w.FontSize is >= 8 and <= 160 && Regex.IsMatch(w.Color, "^#[a-fA-F0-9]{6}$") && w.Seconds is > 0 and <= 3600, key + "样式参数无效");
             if (!WidgetCatalog.Definitions.TryGetValue(w.Kind, out var spec)) { errors.Add(key + "未知控件"); continue; }

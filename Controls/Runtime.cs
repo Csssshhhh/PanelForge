@@ -12,6 +12,8 @@ public sealed class Runtime : Window
     bool connected;
     readonly ComboBox speedSelect = new() { ItemsSource = new[] { 1, 2, 5, 10 }, SelectedIndex = 0, Width = 65 };
     readonly Project p;
+    readonly SiteProfile? profile;
+    readonly string? directory;
     readonly List<Card> cards = [];
     readonly Canvas canvas = new() { Background = B(Paper) };
     readonly TextBlock status = Text("", 13, Muted);
@@ -21,7 +23,13 @@ public sealed class Runtime : Window
     readonly ScrollViewer content;
     public Runtime(Project project, bool preview = false, string? data = null)
     {
-        p = project; session = new(p, preview, data);
+        p = project; directory = data;
+        if (!preview && !p.Simulation)
+        {
+            profile = new SiteProfile(p);
+            profile.Load(p);
+        }
+        session = new(p, preview, directory);
         Init(this, p.Name + " · PanelForge", 1460, 900);
         if (p.Icon != "") Icon = Bitmap(p.Icon);
         canvas.Width = p.Width; canvas.Height = p.Height;
@@ -55,14 +63,14 @@ public sealed class Runtime : Window
         {
             bar.Add(MainBtn("连接设备", () =>
             {
-                if (!preview && !SiteSettings.Installed(p)) throw new InvalidOperationException("请维护员先在现场设置中测试并保存端点");
+                profile?.Verify(p);
                 if (!connected && Ask("确认连接已配置的真实设备并读取数据？")) { session.Start(); connected = true; }
             }), Btn("断开", () => Restart(preview)), Btn("通道信息", () => MessageBox.Show(string.Join("\n", p.Devices.Select(d => $"{d.Id}   {d.Endpoint}    {session.Status[d.Id]}")))));
         }
         if (!preview && !p.Simulation) bar.Add(Btn("现场设置", () =>
         {
             if (connected) throw new InvalidOperationException("请先断开采集");
-            SiteSettings.Configure(this, p, model => { p.Devices = model.Devices; Restart(false); });
+            SiteSettings.Configure(this, p, profile!, model => { p.Devices = model.Devices; Restart(false); });
         }));
         Content = Docked(content, header, Box(Col(bar, status), White, 6), Box(Scroll(menu), White, 6));
         Page(p.Home == "" ? p.Sheets[0].Id : p.Home);
@@ -75,7 +83,7 @@ public sealed class Runtime : Window
     void Restart(bool preview)
     {
         if (session.Writing) throw new InvalidOperationException("请等待回读完成");
-        session.Dispose(); connected = false; session = new Session(p, preview); Page(p.Home == "" ? p.Sheets[0].Id : p.Home);
+        session.Dispose(); connected = false; session = new Session(p, preview, directory); Page(p.Home == "" ? p.Sheets[0].Id : p.Home);
     }
     void Fit()
     {
@@ -99,7 +107,7 @@ public sealed class Runtime : Window
         foreach (var card in cards) card.Update(slow);
         if (!slow) return;
         var db = session.History;
-        var message = db.Error + session.Fault;
+        var message = db.Error + session.Fault + profile?.Notice;
         status.Foreground = B(message == "" ? Muted : Red);
         status.Text = $"{session.At.ToLocalTime():HH:mm:ss}    {(message == "" ? "历史库就绪" : message)}   缺失 {db.Missing}    跳过轮询 {session.SkippedPolls}    待确认 {session.Alerts.Count(a => a.Ack == "")}    " + string.Join("      ", session.Status.Select(kv => kv.Key + " " + kv.Value));
         status.ToolTip = status.Text;
@@ -108,7 +116,7 @@ public sealed class Runtime : Window
     {
         var w = Dialog(this, "报警中心", 900, 530);
         var grid = new DataGrid { IsReadOnly = true };
-        void Load() => grid.ItemsSource = session.Alerts.Select(a => new { 时间 = a.Start.LocalDateTime, 报警 = a.Text, 恢复 = a.End?.LocalDateTime, 确认人 = a.Ack, 确认时间 = a.Confirmed?.LocalDateTime, Id = a.Key }).ToList();
+        void Load() => grid.ItemsSource = session.Alerts.Select(a => new { 时间 = a.Start.LocalDateTime, 报警 = a.Text, 状态 = a.State(session), 恢复 = a.End?.LocalDateTime, 确认人 = a.Ack, 确认时间 = a.Confirmed?.LocalDateTime, Id = a.Key }).ToList();
         w.Content = Docked(grid, Row(Btn("刷新", Load), MainBtn("确认选中报警", () =>
         {
             if (grid.SelectedItem == null) return;
@@ -157,15 +165,45 @@ public sealed class Runtime : Window
         var w = Dialog(this, "通信诊断 · 最近 2000 帧", 1000, 600);
         var grid = new DataGrid { IsReadOnly = true };
         var key = new TextBox { MinWidth = 170 }; var pause = new CheckBox { Content = "暂停刷新", VerticalAlignment = VerticalAlignment.Center };
+        var device = new ComboBox { ItemsSource = p.Devices.Select(d => d.Id).Prepend("全部设备"), SelectedIndex = 0 };
+        var direction = new ComboBox { ItemsSource = new[] { "双向", "RX", "TX" }, SelectedIndex = 0 };
+        var from = new TextBox { Width = 156 }; var until = new TextBox { Width = 156 };
+        var hint = Text("本地时间，留空不限");
+        bool TryBounds(out DateTimeOffset min, out DateTimeOffset max)
+        {
+            min = DateTimeOffset.MinValue; max = DateTimeOffset.MaxValue;
+            bool ok = (from.Text == "" || DateTimeOffset.TryParse(from.Text, out min)) &&
+                (until.Text == "" || DateTimeOffset.TryParse(until.Text, out max)) && min <= max;
+            hint.Text = ok ? "本地时间，留空不限" : "时间格式或顺序错误";
+            hint.Foreground = B(ok ? Muted : Red);
+            return ok;
+        }
+        var detail = new TextBox
+        {
+            IsReadOnly = true,
+            Height = 135,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Text = "选中一帧，查看原文、字段及点位换算。字节偏移从 0 开始。"
+        };
+        grid.SelectionChanged += (_, _) =>
+        {
+            if (grid.SelectedItem is not Packet selected) return;
+            pause.IsChecked = true; detail.Text = selected.Describe(p);
+        };
         Packet[] filtered = [];
         void Load()
         {
-            filtered = session.Packets.Reverse().Where(x => x.ToString().Contains(key.Text, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (!TryBounds(out var min, out var max)) { filtered = []; grid.ItemsSource = filtered; return; }
+            filtered = session.Packets.Reverse().Where(x => x.Time >= min && x.Time <= max &&
+                (device.SelectedIndex == 0 || x.Device == (string)device.SelectedItem) &&
+                (direction.SelectedIndex == 0 || x.Direction == (string)direction.SelectedItem) &&
+                (key.Text == "" || x.Result.Contains(key.Text, StringComparison.OrdinalIgnoreCase) || x.Data.Contains(key.Text, StringComparison.OrdinalIgnoreCase))).ToArray();
             grid.ItemsSource = filtered;
         }
         void Export()
         {
-            pause.IsChecked = true;
+            pause.IsChecked = true; Load();
             var preview = Dialog(w, "报文导出预览", 830, 480);
             var mask = new CheckBox { Content = "隐藏原始字节和解析值", IsChecked = true, Margin = new(8) };
             var body = new TextBox { IsReadOnly = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -179,10 +217,10 @@ public sealed class Runtime : Window
             }), Btn("取消", preview.Close))), White, 12);
             preview.ShowDialog();
         }
-        grid.AutoGeneratingColumn += (_, e) => { e.Column.Header = e.PropertyName switch { "Time" => "时间", "Device" => "设备", "Direction" => "方向", "Data" => "原文", "Result" => "解析结果", _ => e.PropertyName }; e.Column.MaxWidth = 350; };
+        grid.AutoGeneratingColumn += (_, e) => { if (e.PropertyName == "Request") { e.Cancel = true; return; } e.Column.Header = e.PropertyName switch { "Time" => "时间", "Device" => "设备", "Direction" => "方向", "Data" => "原文", "Result" => "解析结果", _ => e.PropertyName }; e.Column.MaxWidth = 350; };
         var t = Timer(700, () => { if (pause.IsChecked != true) Load(); });
         w.Closed += (_, _) => t.Stop();
-        w.Content = Docked(grid, new WrapPanel().Add(Text("过滤通道 / 方向 / 时间 / 结果"), key, pause, Btn("刷新", Load), Btn("导出预览", Export), Btn("复制选中帧", () => { if (grid.SelectedItem is Packet r) Clipboard.SetText(r.Data); })), Text(string.Join("     ", session.Status.Select(v => v.Key + " " + v.Value))));
+        w.Content = Docked(grid, Col(new WrapPanel().Add(device, direction, Text("结果 / 原文"), key, pause, Btn("刷新", Load), Btn("导出预览", Export), Btn("复制选中帧", () => { if (grid.SelectedItem is Packet r) Clipboard.SetText(r.Data); })), new WrapPanel().Add(Text("从"), from, Text("至"), until, hint)), Col(detail, Text(string.Join("     ", session.Status.Select(v => v.Key + " " + v.Value)))));
         Load(); w.ShowDialog();
     }
 }

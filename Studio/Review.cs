@@ -58,11 +58,19 @@ public partial class Studio
         var properties = Fields.Form(model, model, (k, v) => typeof(Project).GetProperty(k)!.SetValue(model, v), ["Name", "Version", "Icon"]);
         var review = Col(Text("01   应用信息", 16, Ink, true), properties, Text("02   运行模式", 16, Ink, true), sim, field,
             Text("03   发布前检查", 16, Ink, true), Text($"{model.Sheets.Count} 页   {model.Devices.Count} 设备   {model.Tags.Count} 点   /   快照 {model.Id}", 13, Muted));
+        model.AuthorizedDevices.Clear();
+        var grants = model.Tags.Where(t => t.Writable).GroupBy(t => t.Device).ToDictionary(g => g.Key,
+            g => new CheckBox { Content = g.Key + "   允许写入 " + string.Join("、", g.Select(t => t.Id)), Margin = new(6), IsEnabled = false });
+        if (grants.Count > 0) review.Add(Text("现场包默认只读。仅勾选已获写入许可的设备。", 13, Red, true));
+        foreach (var box in grants.Values) review.Add(box);
+        field.Checked += (_, _) => { foreach (var box in grants.Values) box.IsEnabled = true; };
+        field.Unchecked += (_, _) => { foreach (var box in grants.Values) { box.IsChecked = false; box.IsEnabled = false; } };
         foreach (string msg in model.Warnings()) review.Add(Text(msg, 13, Red));
         w.Content = Box(Docked(Scroll(review), bottom: Row(MainBtn("确认并选择 ZIP 路径", () =>
         {
             if (model.Name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new InvalidDataException("应用名称含文件名禁用字符");
             model.Simulation = sim.IsChecked == true;
+            model.AuthorizedDevices = model.Simulation ? [] : grants.Where(pair => pair.Value.IsChecked == true).Select(pair => pair.Key).ToList();
             if (model.Errors() is { Count: > 0 } issues) throw new InvalidDataException(string.Join("\n", issues));
             w.DialogResult = true;
         }), Btn("取消", w.Close))), White, 18);
