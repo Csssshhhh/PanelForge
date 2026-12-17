@@ -28,14 +28,17 @@ static class Checks
     static int Main(string[] args)
     {
         if (args is ["--report", var folderName, var duration]) return LoadReport.Analyze(folderName, int.Parse(duration));
+        if (args is ["--interrupt-test-session"]) return RecoveryChecks.Interrupt().GetAwaiter().GetResult();
         Ui.App();
         if (args.Length == 3 && args[0] == "--load") return LoadProbe.Run(int.Parse(args[1]), args[2]);
         try
         {
             if (args.Contains("--ui")) { DesignerCheck.Test(Check); return 0; }
+            RecoveryChecks.Run(Check, Reject).GetAwaiter().GetResult();
             DeploymentChecks.Run(work, Check, Reject);
             TemplateChecks.Run(work, Check, Reject);
             TrendChecks.Run(Check);
+            PauseChecks.Run(work, Check);
             var p = Project.Demo();
             Check(p.Errors().Count == 0, "示例配置有效");
             Check(Project.Decode(p.Encode()).Encode() == p.Encode(), "工程可逆序列化");
@@ -88,6 +91,7 @@ static class Checks
             Contracts();
             LossChecks().GetAwaiter().GetResult();
             SharedPort().GetAwaiter().GetResult();
+            MixedChannels().GetAwaiter().GetResult();
             Tcp().GetAwaiter().GetResult();
             WriteChecks().GetAwaiter().GetResult();
             if (args.Length > 0) Package(args[0]).GetAwaiter().GetResult();
@@ -213,6 +217,46 @@ static class Checks
         transport.Recovered = true;
         await Until(() => session.Get("t1") == 1);
         Check(transport.Opens == 1 && session.Get("t2") == 2 && session.Alerts.Any(a => a.Point == "@station1" && a.End != null), "RTU 分片读取后重入及报警恢复");
+    }
+    static async Task MixedChannels()
+    {
+        using var server = new TcpListener(IPAddress.Loopback, 0);
+        server.Start();
+        var p = new Project { Simulation = false };
+        for (int i = 1; i <= 2; ++i)
+        {
+            p.Devices.Add(new Device { Id = "R" + i, Driver = Driver.ModbusRTU, Station = i, TimeoutMs = 100 });
+            p.Tags.Add(new Tag { Id = "R" + i, Device = "R" + i, Period = 60, Expiry = 1500, Order = Order.ABCD });
+        }
+        p.Devices.Add(new Device { Id = "C", Driver = Driver.TcpFrame, Endpoint = "127.0.0.1", Port = ((IPEndPoint)server.LocalEndpoint).Port });
+        p.Tags.Add(new Tag { Device = "C", Id = "Temp", Expiry = 5000 });
+        var bus = new SharedBus();
+        using var session = new Session(p, true, Path.Combine(work, "mixed")) { CreateTransport = d => d.Tcp ? new TcpTransport() : bus };
+        using var limit = new CancellationTokenSource(12000);
+        session.Start();
+        Guid? initial;
+        using (var client = await server.AcceptTcpClientAsync(limit.Token))
+        {
+            var stream = client.GetStream();
+            await stream.WriteAsync(Wire.Bytes("AA01FD0056"), limit.Token);
+            await Until(() => session.Get("Temp") == 25.3m && session.Status["R1"].StartsWith("离线"));
+            initial = session.Connection(p.Tags[2]);
+            Check(initial != null && session.Get("R2") == 2, "共享串口一站超时，另一站与独立 TCP 同时有效");
+            await stream.WriteAsync(Wire.Bytes("AA01"), limit.Token);
+        }
+        await Until(() => session.Values["Temp"].Quality == Quality.过期);
+        int count = bus.Healthy;
+        using var retry = await server.AcceptTcpClientAsync(limit.Token);
+        await Until(() => bus.Healthy >= count + 3);
+        Check(session.Get("R2") == 2 && bus.Opens == 1 && session.Get("Temp") == null,
+            "TCP 重连等待期间健康站持续采集且串口未重开");
+        await retry.GetStream().WriteAsync(Wire.Bytes("FD0056AA0136019C"), limit.Token);
+        await Until(() => session.Get("Temp") == 31);
+        Check(session.Connection(p.Tags[2]) != initial && session.Packets.Count(x => x.Device == "C" && x.Data == "AA01FD0056") == 1,
+            "新会话丢弃上一连接残帧，恢复后只接受完整新帧");
+        bus.Recovered = true;
+        await Until(() => session.Get("R1") == 1);
+        Check(session.Get("Temp") == 31 && session.Get("R2") == 2 && bus.Opens == 1, "三个数据源恢复后互不串值");
     }
     static async Task Tcp()
     {
