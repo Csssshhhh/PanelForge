@@ -27,6 +27,7 @@ static class Checks
     [STAThread]
     static int Main(string[] args)
     {
+        if (args is ["--report", var folderName, var duration]) return LoadReport.Analyze(folderName, int.Parse(duration));
         Ui.App();
         if (args.Length == 3 && args[0] == "--load") return LoadProbe.Run(int.Parse(args[1]), args[2]);
         try
