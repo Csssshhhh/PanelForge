@@ -33,6 +33,7 @@ static class Checks
         if (args.Length == 3 && args[0] == "--load") return LoadProbe.Run(int.Parse(args[1]), args[2]);
         try
         {
+            if (args is ["--host-cycle", var studioFolder]) { HostCycle.Run(studioFolder, work, Check).GetAwaiter().GetResult(); return 0; }
             if (args.Contains("--ui")) { DesignerCheck.Test(Check); return 0; }
             RecoveryChecks.Run(Check, Reject).GetAwaiter().GetResult();
             DeploymentChecks.Run(work, Check, Reject);
