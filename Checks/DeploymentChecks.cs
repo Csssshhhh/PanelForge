@@ -7,6 +7,26 @@ internal static class DeploymentChecks
     public static void Run(string root, Action<bool, string> check, Action<Action, string> reject)
     {
         var p = Project.Demo(); p.Simulation = false;
+        string burst = Path.Combine(root, "quality-burst");
+        using (var log = new Journal(burst, p))
+        {
+            for (int i = 0; i < 200; i++) log.Event("P" + i + " 有效");
+            for (int i = 0; i < 200; i++) log.Event("P" + i + " 过期");
+        }
+        using (var verify = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(burst, "records-v1.db"), Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString()))
+        {
+            verify.Open();
+            using var changes = verify.CreateCommand(); changes.CommandText = "SELECT body FROM changes ORDER BY rowid";
+            using var cursor = changes.ExecuteReader();
+            int index = 0;
+            while (cursor.Read())
+            {
+                string expected = "P" + index % 200 + (index < 200 ? " 有效" : " 过期");
+                if (cursor.GetString(0) != expected) throw new InvalidDataException("点质量事件顺序错误");
+                index++;
+            }
+            check(index == 400, "200 点同时上线、断线，退出前全部状态变化按序落盘");
+        }
         string dir = Path.Combine(root, "upgrade");
         string site = Path.Combine(root, "site");
         var profile = new SiteProfile(p, site);

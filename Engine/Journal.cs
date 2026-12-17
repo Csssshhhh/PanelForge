@@ -51,9 +51,11 @@ public sealed class Journal : IDisposable
         using var r = cmd.ExecuteReader();
         while (r.Read()) yield return new Gap(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetString(4));
     }
-    readonly Task writer;
+    readonly Task writer, changesWriter;
+    readonly Channel<(DateTimeOffset Time, string Message)> changes = Channel.CreateBounded<(DateTimeOffset, string)>(8192);
+    volatile string changesError = "", samplesError = "";
     public string Folder { get; }
-    public volatile string Error = "";
+    public string Error { get => samplesError + changesError; private set => samplesError = value; }
     public long Missing;
     SqliteConnection Open()
     {
@@ -89,12 +91,32 @@ public sealed class Journal : IDisposable
             gap = System.Text.Json.JsonSerializer.Deserialize<Gap>(File.ReadAllText(GapFile));
             if (gap != null) { Missing = gap.Count; Error = gap.Start + " " + gap.Reason; }
         }
-        Prune(db); writer = Task.Run(Drain);
+        Prune(db); writer = Task.Run(Drain); changesWriter = Task.Run(DrainChanges);
     }
     void Prune(SqliteConnection db) => Run(db, "DELETE FROM history WHERE time < @p0", DateTime.UtcNow.AddDays(-project.Days).ToString("O"));
     public void Event(string message)
     {
-        using var db = Open(); Run(db, "INSERT INTO changes VALUES(@p0,@p1)", DateTimeOffset.UtcNow.ToString("O"), message);
+        if (!changes.Writer.TryWrite((DateTimeOffset.UtcNow, message)))
+            throw new IOException("状态变化队列已满，记录不完整");
+    }
+    async Task DrainChanges()
+    {
+        using var db = Open();
+        while (await changes.Reader.WaitToReadAsync())
+        {
+            var batch = new List<(DateTimeOffset Time, string Message)>();
+            while (batch.Count < 500 && changes.Reader.TryRead(out var next)) batch.Add(next);
+            try
+            {
+                using var tx = db.BeginTransaction();
+                foreach (var item in batch) Run(db, "INSERT INTO changes VALUES(@p0,@p1)", item.Time.ToString("O"), item.Message);
+                tx.Commit();
+            }
+            catch (Exception e)
+            {
+                changesError = "状态变化记录不完整 · " + e.Message;
+            }
+        }
     }
     public List<Alert> Alerts()
     {
@@ -201,5 +223,9 @@ public sealed class Journal : IDisposable
         }
         ct.ThrowIfCancellationRequested(); File.Move(temp, path, true);
     }
-    public void Dispose() { queue.Writer.TryComplete(); writer.GetAwaiter().GetResult(); }
+    public void Dispose()
+    {
+        queue.Writer.TryComplete(); changes.Writer.TryComplete();
+        Task.WhenAll(writer, changesWriter).GetAwaiter().GetResult();
+    }
 }

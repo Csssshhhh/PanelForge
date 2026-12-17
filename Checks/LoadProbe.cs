@@ -11,6 +11,15 @@ using System.Globalization;
 
 internal static class LoadProbe
 {
+    // Keep accepted peers open until the collector has fully drained. Closing
+    // them first injects a spurious disconnect at the end of the run.
+    sealed class Peers : IDisposable
+    {
+        readonly System.Collections.Concurrent.ConcurrentBag<TcpClient> clients = [];
+        public TcpClient Hold(TcpClient socket) { clients.Add(socket); return socket; }
+        public void Dispose() { foreach (var socket in clients) socket.Dispose(); }
+    }
+
     // Reproducible workload, no physical devices or Windows group membership required.
     public static int Run(int seconds, string folder)
     {
@@ -31,6 +40,7 @@ internal static class LoadProbe
         var sheet = p.Sheets[0];
         for (int i = 0; i < 59; i++) sheet.Items.Add(new Widget { Title = "P" + i, Kind = Kind.数值, Bind = "P" + i, Width = 142, Height = 101, X = i % 10 * 144, Y = i / 10 * 102, FontSize = 16, Digits = 0 });
         sheet.Items.Add(new Widget { Kind = Kind.趋势, Title = "Monitor", Bind = "P0,P1,P2,P3", Width = 1440, Height = 280, Y = 616, Seconds = 300 });
+        using var peers = new Peers();
         using var session = new Session(p, true, folder);
         var canvas = new Canvas { Width = p.Width, Height = p.Height, Background = Brushes.White };
         var cards = new List<Card>();
@@ -44,7 +54,7 @@ internal static class LoadProbe
         long sent = 0, displayed = 0, skipped = 0;
         async Task Simulate(TcpListener server)
         {
-            using var peer = await server.AcceptTcpClientAsync(done.Token);
+            var peer = peers.Hold(await server.AcceptTcpClientAsync(done.Token));
             peer.NoDelay = true;
             var stream = peer.GetStream(); var buf = new byte[200];
             long next = clock.ElapsedMilliseconds;

@@ -1,0 +1,19 @@
+{
+  "TargetSeconds": 1800,
+  "Seconds": 1800.09,
+  "Frames": 36004,
+  "Observed": 36000,
+  "P95ms": 163,
+  "Skipped": 0,
+  "Dropped": 0,
+  "Draws": 17993,
+  "Rows": 36040,
+  "Batches": 1802,
+  "PartialBatches": 0,
+  "NonGoodAfterFirst": 20,
+  "MaxHistoryIntervalMs": 1432.2312,
+  "WorkingSetGrowthPct": null,
+  "Findings": [
+    "首批后存在无效或缺失读数"
+  ]
+}
