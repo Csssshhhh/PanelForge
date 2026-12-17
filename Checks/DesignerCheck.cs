@@ -56,6 +56,7 @@ static class DesignerCheck
             }
             return true;
         }
+        check(Studio.BoundMovement([new Rect(4, 5, 75, 65), new Rect(90, 25, 40, 80)], 140, 110, 500, -20) == (10, -5), "组合控件移动至边界保持间距");
         double width = studio.Width, height = studio.Height;
         foreach (var (x, y, scale) in new[] { (1366, 768, 1d), (1366, 768, 1.5), (1920, 1080, 1d), (1920, 1080, 1.5) })
         {
@@ -86,7 +87,7 @@ static class DesignerCheck
             check(Fits(w, "历史", "报警", "诊断", "暂停模拟", "单步"), "紧凑窗口保留导航与模拟控制");
             Click(w, "暂停模拟"); Click(w, "单步");
             Modal(w, "历史", h => { check(Children<DataGrid>(h).Any(), "历史窗口"); Modal(h, "缺口", v => check(Children<DataGrid>(v).Any(), "历史缺口窗口")); });
-            Modal(w, "报警", h => check(Children<DataGrid>(h).Any(), "报警窗口"));
+            Modal(w, "报警", h => check(Children<DataGrid>(h).Any() && Fits(h, "导出当前列表", "确认选中报警"), "报警窗口导出和确认可达"));
             Modal(w, "诊断", h =>
             {
                 check(Children<DataGrid>(h).Any(), "报文诊断窗口");

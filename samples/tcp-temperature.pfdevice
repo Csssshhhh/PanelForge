@@ -1,0 +1,29 @@
+{
+  "TemplateId": "demo.tcp.temperature",
+  "Version": "1.0.0",
+  "Device": {
+    "Id": "A",
+    "Driver": "TcpFrame",
+    "Endpoint": "127.0.0.1",
+    "Port": 15020,
+    "Frame": "Fixed",
+    "Size": 6,
+    "Header": "B602",
+    "Check": "XOR",
+    "Sample": "B6 02 00 00 FD 49"
+  },
+  "Points": [
+    {
+      "Id": "T1",
+      "Device": "A",
+      "Name": "实测温度",
+      "Type": "UInt16",
+      "Address": 3,
+      "Order": "ABCD",
+      "Scale": 0.1,
+      "Unit": "°C",
+      "Expected": "25.3",
+      "Writable": false
+    }
+  ]
+}

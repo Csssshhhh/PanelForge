@@ -34,6 +34,8 @@ static class Checks
         {
             if (args.Contains("--ui")) { DesignerCheck.Test(Check); return 0; }
             DeploymentChecks.Run(work, Check, Reject);
+            TemplateChecks.Run(work, Check, Reject);
+            TrendChecks.Run(Check);
             var p = Project.Demo();
             Check(p.Errors().Count == 0, "示例配置有效");
             Check(Project.Decode(p.Encode()).Encode() == p.Encode(), "工程可逆序列化");
@@ -132,6 +134,15 @@ static class Checks
         reopened.Resolve(p.Tags[1]); Check(!reopened.Pending(p.Tags[1]), "人工核对解锁");
         var samples = reopened.History.Query(DateTimeOffset.Now.AddHours(-1), DateTimeOffset.Now.AddHours(1)).ToList();
         Check(samples.Count > 5 && reopened.Alerts.Length == 3, "记录及报警持久化");
+        var path = Path.Combine(dir, "events.csv");
+        Journal.ExportAlerts(path, reopened.Alerts, false);
+        string contents = File.ReadAllText(path);
+        Check(contents.Contains(reopened.Alerts[1].Key) && !contents.Contains(Session.Actor), "报警导出含事件号且默认隐藏账户");
+        Journal.ExportAlerts(path, reopened.Alerts, true);
+        Check(File.ReadAllText(path).Contains(Session.Actor), "明确选择后导出确认人");
+        var prior = Bundle.Hash(path);
+        Reject(() => Journal.Export(path, samples, new CancellationToken(true)), "取消记录导出");
+        Check(prior == Bundle.Hash(path), "取消导出保留已有文件");
         Journal.Export(Path.Combine(dir, "results.csv"), samples, default); Check(File.ReadAllLines(Path.Combine(dir, "results.csv")).Length == samples.Count + 1, "历史 CSV");
     }
     static async Task LossChecks()
@@ -300,6 +311,9 @@ static class Checks
             if (!proc.WaitForExit(30000)) throw new TimeoutException(); return proc.ExitCode;
         }
         Check(Run() == 0 && File.Exists(Path.Combine(dir, "coreclr.dll")) && !File.Exists(Path.Combine(dir, "Studio.dll")), "独立运行包自检，无设计器依赖");
+        using var workspace = new Workspace();
+        Reject(() => workspace.Open(dir, false), "发布目录拒绝设计器锁文件");
+        Check(Run() == 0 && !File.Exists(Path.Combine(dir, ".studio.lock")), "误选运行包仍可自检启动");
         File.AppendAllText(Path.Combine(dir, "project.json"), " "); Check(Run() != 0, "篡改配置被拒绝");
         var digest = Bundle.Hash(zip);
         Reject(() => Pack.Build(model, Path.Combine(root, "runtime"), zip, default, logDirectory: logs).GetAwaiter().GetResult(), "同名版本拒绝覆盖");

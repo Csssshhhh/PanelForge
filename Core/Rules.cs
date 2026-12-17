@@ -102,7 +102,7 @@ public static class Rules
             if (!WidgetCatalog.Definitions.TryGetValue(w.Kind, out var spec)) { errors.Add(key + "未知控件"); continue; }
             Check(w.Contract == WidgetSpec.Contract, key + "控件契约版本不兼容");
             Check(spec.ValidBindings(w), key + "数据点绑定数量错误");
-            if (w.Kind == Kind.仪表盘) Check(w.Min < w.Max, key + "量程上限必须大于下限");
+            if (w.Kind == Kind.仪表盘 || (w.Kind == Kind.趋势 && !w.AutoScale)) Check((double)w.Min < (double)w.Max, key + "量程上限必须大于下限");
             if (w.FilterDevice != "") Check(p.Devices.Any(d => d.Id == w.FilterDevice), key + "设备筛选引用失效");
             if (w.Kind == Kind.图片) Check(w.Image.Length > 0, key + "缺少图片");
             foreach (var id in w.Points)

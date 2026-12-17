@@ -18,8 +18,11 @@ public sealed class Workspace : IDisposable
         File.WriteAllText(temp, text);
         if (File.Exists(path)) File.Replace(temp, path, path + ".bak"); else File.Move(temp, path);
     }
+    public static bool IsBundle(string folder) =>
+        File.Exists(Path.Combine(folder, "manifest.json")) || File.Exists(Path.Combine(folder, "Host.exe"));
     public void Open(string folder, bool trackRecent = true)
     {
+        if (IsBundle(folder)) throw new IOException("已发布的运行目录不能作为可写工程，请从模板创建副本");
         if (Folder == folder) return;
         Directory.CreateDirectory(folder);
         FileStream? next;

@@ -152,7 +152,7 @@ public partial class Studio : Window
         if (list.Count > 1) keys = ["Color", "Width", "Height", "Locked", "VisibleIf"];
         inspector.Add(Fields.Form(p, w, (k, v) =>
         {
-            if (k is "Width" or "Height" && (double)v < 24) throw new InvalidDataException("尺寸过小");
+            if (k is "Width" or "Height" && (double)v < 32) throw new InvalidDataException("尺寸过小");
             Remember(); foreach (var q in list) typeof(Widget).GetProperty(k)!.SetValue(q, v);
             Paint(false);
         }, keys.ToArray()), Btn("保存为组件", ExportGroup), Text("条件示例   T1 > 20 && S1 < 40", 12, Muted));
@@ -236,10 +236,11 @@ public partial class Studio : Window
         var pt = e.GetPosition(canvas);
         if (boxing) { var r = new Rect(start, pt); marquee.Width = r.Width; marquee.Height = r.Height; Canvas.SetLeft(marquee, r.X); Canvas.SetTop(marquee, r.Y); return; }
         var dx = Snap(pt.X - start.X); var dy = Snap(pt.Y - start.Y);
+        if (!sizing) (dx, dy) = ClampMovement(originals.Values, dx, dy);
         foreach (var (w, r) in originals)
         {
-            if (sizing) { w.Width = Math.Max(40, Math.Min(p.Width - w.X, r.Width + dx)); w.Height = Math.Max(28, Math.Min(p.Height - w.Y, r.Height + dy)); }
-            else { w.X = Math.Max(0, Math.Min(p.Width - w.Width, r.X + dx)); w.Y = Math.Max(0, Math.Min(p.Height - w.Height, r.Y + dy)); }
+            if (sizing) { w.Width = Math.Max(32, Math.Min(p.Width - w.X, r.Width + dx)); w.Height = Math.Max(32, Math.Min(p.Height - w.Y, r.Height + dy)); }
+            else { w.X = r.X + dx; w.Y = r.Y + dy; }
         }
         foreach (Grid h in canvas.Children)
         {
@@ -253,11 +254,25 @@ public partial class Studio : Window
         else if (before != null && before != p.Encode()) Remember(before);
         before = null; boxing = false; canvas.ReleaseMouseCapture(); Paint();
     }
+    public static (double X, double Y) BoundMovement(IEnumerable<Rect> selected, int width, int height, double dx, double dy)
+    {
+        var bounds = Rect.Empty;
+        foreach (var rect in selected) bounds.Union(rect);
+        if (bounds.IsEmpty) return (0, 0);
+        return (Math.Clamp(dx, Math.Min(0, -bounds.Left), Math.Max(0, width - bounds.Right)),
+            Math.Clamp(dy, Math.Min(0, -bounds.Top), Math.Max(0, height - bounds.Bottom)));
+    }
+    (double X, double Y) ClampMovement(IEnumerable<Rect> selected, double dx, double dy)
+        => BoundMovement(selected, p.Width, p.Height, dx, dy);
     void Keys(object sender, KeyEventArgs e)
     {
         bool ctrl = Keyboard.Modifiers == ModifierKeys.Control;
-        if (ctrl && e.Key == Key.S) { Save(); e.Handled = true; return; }
-        if (e.Key == Key.F5) { Preview(true); return; }
+        if (ctrl && e.Key == Key.S || e.Key == Key.F5)
+        {
+            if (Keyboard.FocusedElement is TextBoxBase) Keyboard.ClearFocus();
+            if (e.Key == Key.S) Save(); else Preview(true);
+            e.Handled = true; return;
+        }
         if (Keyboard.FocusedElement is TextBoxBase) return;
         if (e.Key == Key.Escape) { if (before != null) p = Project.Decode(before); before = null; boxing = false; canvas.ReleaseMouseCapture(); selection.Clear(); Rebuild(); }
         if (ctrl && e.Key == Key.Z) Travel(undo, redo);
@@ -266,11 +281,14 @@ public partial class Studio : Window
         if (e.Key == Key.Delete) Remove();
         if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down && Picked.Count > 0)
         {
-            Remember(); foreach (var w in Picked.Where(w => !w.Locked))
-            {
-                w.X += e.Key == Key.Left ? -1 : e.Key == Key.Right ? 1 : 0; w.Y += e.Key == Key.Up ? -1 : e.Key == Key.Down ? 1 : 0;
-            }
-            e.Handled = true; Paint();
+            var moving = Picked.Where(w => !w.Locked).ToList();
+            var (dx, dy) = ClampMovement(moving.Select(w => new Rect(w.X, w.Y, w.Width, w.Height)),
+                e.Key == Key.Left ? -1 : e.Key == Key.Right ? 1 : 0, e.Key == Key.Up ? -1 : e.Key == Key.Down ? 1 : 0);
+            e.Handled = true;
+            if (dx == 0 && dy == 0) return;
+            Remember();
+            foreach (var w in moving) { w.X += dx; w.Y += dy; }
+            Paint();
         }
     }
 }

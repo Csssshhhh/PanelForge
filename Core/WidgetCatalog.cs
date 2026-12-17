@@ -15,7 +15,7 @@ public static class WidgetCatalog
     public static readonly IReadOnlyDictionary<Kind, WidgetSpec> Definitions = new WidgetSpec[]{
         new(Kind.数值,"123",1,1,260,136,"Bind","FontSize","Digits"),
         new(Kind.指示灯,"●",1,1,260,136,"Bind","FontSize","Threshold"),
-        new(Kind.趋势,"↗",1,8,550,330,"Bind","Seconds"),
+        new(Kind.趋势,"↗",1,8,550,330,"Bind","Seconds","AutoScale","Min","Max"),
         new(Kind.数据表,"▦",0,int.MaxValue,520,290,"Bind"),
         new(Kind.输入框,"✎",1,1,350,144,"Bind","Condition"),
         new(Kind.按钮,"▣",0,1,240,64,"Bind","Action","Target","Condition"),

@@ -177,7 +177,16 @@ public sealed class Journal : IDisposable
         using var r = cmd.ExecuteReader();
         while (r.Read()) yield return new(DateTimeOffset.Parse(r.GetString(0)).ToLocalTime().ToString("O"), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5), r.GetString(6));
     }
-    public static void Export(string path, IEnumerable<Entry> entries, CancellationToken ct)
+    public static void Export(string path, IEnumerable<Entry> entries, CancellationToken ct) =>
+        ExportRows(path, "时间,设备,点,值,单位,质量,版本", entries.Select(r => new[] { r.Time, r.Device, r.Point, r.Value, r.Unit, r.Quality, r.Version }), ct);
+
+    public static void ExportAlerts(string path, IEnumerable<Alert> alerts, bool includeUser, CancellationToken ct = default) =>
+        ExportRows(path, "事件编号,点位,报警,开始,恢复,确认,确认人", alerts.Select(a => new[] {
+            a.Key, a.Point, a.Text, a.Start.ToLocalTime().ToString("O"), a.End?.ToLocalTime().ToString("O") ?? "",
+            a.Confirmed?.ToLocalTime().ToString("O") ?? "", includeUser ? a.Ack : ""
+        }), ct);
+
+    static void ExportRows(string path, string header, IEnumerable<string[]> entries, CancellationToken ct)
     {
         string temp = path + "." + Project.Key() + ".tmp";
         static string Cell(string v)
@@ -187,8 +196,8 @@ public sealed class Journal : IDisposable
         }
         using (var file = new StreamWriter(temp, false, new UTF8Encoding(true)))
         {
-            file.WriteLine("时间,设备,点,值,单位,质量,版本");
-            foreach (var r in entries) { ct.ThrowIfCancellationRequested(); file.WriteLine(string.Join(",", new[] { r.Time, r.Device, r.Point, r.Value, r.Unit, r.Quality, r.Version }.Select(Cell))); }
+            file.WriteLine(header);
+            foreach (var r in entries) { ct.ThrowIfCancellationRequested(); file.WriteLine(string.Join(",", r.Select(Cell))); }
         }
         ct.ThrowIfCancellationRequested(); File.Move(temp, path, true);
     }

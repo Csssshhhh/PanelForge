@@ -8,7 +8,6 @@ namespace PanelForge;
 
 public partial class Studio
 {
-    record DeviceTemplate(Device Device, List<Tag> Points);
     void Devices(string? focus = null)
     {
         var model = Project.Clone(p);
@@ -54,12 +53,14 @@ public partial class Studio
             var selected = SelectedDevice(); if (!add && selected == null) return;
             var d = add ? new Device { Id = "D" + (model.Devices.Count + 1) } : Project.Clone(selected!);
             if (!Fields.Edit(win, model, d, "通道与协议 · 自定义帧需填写完整样本")) return;
-            if (model.Devices.Any(x => x != selected && string.Equals(x.Id, d.Id, StringComparison.OrdinalIgnoreCase))) throw new InvalidDataException("设备标识重复");
+            if (model.Devices.Any(x => (add || x != selected) && string.Equals(x.Id, d.Id, StringComparison.OrdinalIgnoreCase))) throw new InvalidDataException("设备标识重复");
             if (add) model.Devices.Add(d);
             else
             {
                 model.Devices[model.Devices.IndexOf(selected!)] = d;
                 model.Tags.Where(t => t.Device == selected!.Id).ToList().ForEach(t => t.Device = d.Id);
+                foreach (var item in model.Sheets.SelectMany(s => s.Items).Where(w => w.FilterDevice == selected!.Id)) item.FilterDevice = d.Id;
+                model.AuthorizedDevices.Remove(selected!.Id);
             }
             Refresh();
         }
@@ -70,7 +71,7 @@ public partial class Studio
             var dev = SelectedDevice() ?? model.Devices.First();
             var t = add ? new Tag { Id = "P" + (model.Tags.Count + 1), Device = dev.Id, Order = dev.Bus ? Order.ABCD : Order.DCBA } : Project.Clone(old!);
             if (!Fields.Edit(win, model, t, "数据点 · 地址从 0 起，字节、列或寄存器偏移")) return;
-            if (model.Tags.Any(x => x != old && string.Equals(x.Id, t.Id, StringComparison.OrdinalIgnoreCase))) throw new InvalidDataException("点标识重复");
+            if (model.Tags.Any(x => (add || x != old) && string.Equals(x.Id, t.Id, StringComparison.OrdinalIgnoreCase))) throw new InvalidDataException("点标识重复");
             if (add) model.Tags.Add(t);
             else
             {
@@ -83,37 +84,38 @@ public partial class Studio
         {
             var d = SelectedDevice() ?? throw new InvalidDataException("未选择设备");
             var f = new SaveFileDialog { Filter = "设备模板|*.pfdevice" };
-            if (f.ShowDialog() == true) File.WriteAllText(f.FileName, JsonSerializer.Serialize(new DeviceTemplate(d, model.Tags.Where(t => t.Device == d.Id).ToList()), Project.Json));
+            if (f.ShowDialog() == true) File.WriteAllText(f.FileName, JsonSerializer.Serialize(new DeviceTemplate(d, model.Tags.Where(t => t.Device == d.Id).ToList(), model.Id + "." + d.Id, model.Version), Project.Json));
         }
         void ImportDevice(bool replace)
         {
             var f = new OpenFileDialog { Filter = "设备模板|*.pfdevice" }; if (f.ShowDialog() != true) return;
-            var data = JsonSerializer.Deserialize<DeviceTemplate>(File.ReadAllText(f.FileName), Project.Json)!;
-            var d = data.Device; d.Source = Path.GetFileName(f.FileName);
+            var data = DeviceTemplate.Read(f.FileName);
             if (replace)
             {
                 var old = SelectedDevice() ?? throw new InvalidDataException("请先选择被替换的设备");
                 var tags = model.Tags.Where(x => x.Device == old.Id).ToList();
-                var updated = new List<Tag>();
+                var choices = new Dictionary<string, string>();
                 foreach (var t in tags)
                 {
-                    var options = data.Points.Where(q => q.Unit == t.Unit && (!t.Writable || q.Writable)).ToArray();
-                    var id = Prompt(win, $"{t.Id} 映射到 " + string.Join(", ", options.Select(q => q.Id)), options.FirstOrDefault(q => q.Id == t.Id || q.Name == t.Name)?.Id ?? "");
+                    var options = data.Candidates(t);
+                    if (options.Length == 0) throw new InvalidDataException(t.Id + " 缺少单位和权限相容的来源点");
+                    var suggested = options.FirstOrDefault(q => q.Id == t.Id || q.Name == t.Name);
+                    var id = Prompt(win, $"{t.Id} 映射到 " + string.Join(", ", options.Select(q => q.Id)), suggested?.Id ?? "");
                     if (id == null) return;
-                    var src = options.Single(q => q.Id == id);
-                    var dst = Project.Clone(t); if (t.Writable) { dst.Min = Math.Max(t.Min, src.Min); dst.Max = Math.Min(t.Max, src.Max); dst.Step = src.Step; if (dst.Min >= dst.Max || dst.Min != src.Min && (dst.Min - src.Min) % src.Step != 0) throw new InvalidDataException("写入范围或步长不兼容"); }
-                    dst.Type = src.Type; dst.Function = src.Function; dst.Address = src.Address; dst.Scale = src.Scale; dst.Offset = src.Offset; dst.Order = src.Order; dst.Bit = src.Bit; dst.Expected = src.Expected;
-                    updated.Add(dst);
+                    choices.Add(t.Id, id);
                 }
-                if (!Review(win, "替换 " + old.Id + " · 受影响的对象", References.Diff(tags, updated).Concat(model.Impact(tags.Select(x => x.Id))))) return;
-                d.Id = old.Id; model.Devices[model.Devices.IndexOf(old)] = d;
-                for (int i = 0; i < tags.Count; i++) model.Tags[model.Tags.IndexOf(tags[i])] = updated[i];
+                var next = data.Replace(model, old.Id, choices);
+                var updated = next.Tags.Where(t => t.Device == old.Id).ToList();
+                var summary = new[] { $"{old.Driver} → {data.Device.Driver}   {data.TemplateId}  v{data.Version}",
+                    $"端点    {old.Endpoint} → {data.Device.Endpoint}   站号 {data.Device.Station}   TCP 端口 {data.Device.Port}" };
+                if (!Review(win, "替换 " + old.Id + " · 受影响的对象", summary.Concat(References.Diff(tags, updated)).Concat(model.Impact(tags.Select(x => x.Id))))) return;
+                model = next;
             }
             else
             {
-                if (Prompt(win, "设备别名", d.Id) is not string id) return;
-                d.Id = id; model.Devices.Add(d);
-                foreach (var t in data.Points) { t.Id = id + "." + t.Id; t.Device = id; model.Tags.Add(t); }
+                var instance = data.Instance(data.Device.Id);
+                if (!Fields.Edit(win, model, instance, "设备别名与连接参数", ["Id", "Endpoint", "Port", "Station", "Baud", "Serial"])) return;
+                model = data.Add(model, instance);
             }
             Refresh();
         }

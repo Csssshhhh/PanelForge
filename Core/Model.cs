@@ -111,6 +111,7 @@ public class Widget
     public string Target { get; set; } = "";
     public string Image { get; set; } = "";
     public ActionKind Action { get; set; }
+    public bool AutoScale { get; set; } = true;
     public int Seconds { get; set; } = 300;
     [JsonIgnore] public string[] Points => Bind.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 }
@@ -138,7 +139,7 @@ public class Project
     public List<Tag> Tags { get; set; } = [];
     public List<Sheet> Sheets { get; set; } = [new()];
     public static string Key() => Guid.NewGuid().ToString("N")[..16];
-    public static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, Converters = { new JsonStringEnumConverter(null, false) } };
+    public static readonly JsonSerializerOptions Json = new() { RespectNullableAnnotations = true, WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, Converters = { new JsonStringEnumConverter(null, false) } };
     public static T Clone<T>(T value) => JsonSerializer.Deserialize<T>(JsonSerializer.Serialize(value, Json), Json)!;
     public string Encode() => JsonSerializer.Serialize(this, Json);
     public static Project Decode(string json)

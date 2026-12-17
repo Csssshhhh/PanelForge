@@ -7,24 +7,37 @@ namespace PanelForge;
 public sealed class Plot(Widget w) : FrameworkElement
 {
     static readonly string[] palette = [Teal, "#3E67DD", "#D87D18", "#8C54D5", "#D14073", "#0697B5", "#63762F", "#993810"];
-    readonly Dictionary<string, List<Sample>> data = w.Points.Distinct().ToDictionary(k => k, _ => new List<Sample>());
+    readonly Dictionary<string, CurveSeries> data = w.Points.Distinct().ToDictionary(k => k, _ => new CurveSeries());
     public int Span = w.Seconds;
     public bool Frozen;
+    public void Zoom(int seconds) { Span = Math.Clamp(seconds, 2, 3600); InvalidateVisual(); }
     DateTimeOffset end;
     public void Push(IEnumerable<Sample> samples, DateTimeOffset now)
     {
-        foreach (var s in samples) if (data.TryGetValue(s.Id, out var series) && series.LastOrDefault()?.Seq != s.Seq) series.Add(s);
+        foreach (var s in samples) if (data.TryGetValue(s.Id, out var series)) series.Append(s, now);
         if (!Frozen) end = now;
-        foreach (var series in data.Values) if (series.Count > 50000) series.RemoveRange(0, 5000);
         if (!Frozen) InvalidateVisual();
     }
     protected override void OnRender(DrawingContext dc)
     {
         double width = ActualWidth - 60, height = ActualHeight - 56;
         if (width < 20 || height < 15) return;
+        if (end == default) return;
         var start = end.AddSeconds(-Span);
-        var points = data.Values.SelectMany(s => s).Where(x => x.At >= start && x.At <= end && x.Value != null).Select(x => (double)x.Value!).ToArray();
-        double lo = Math.Floor(points.DefaultIfEmpty(0).Min()) - 1, hi = Math.Ceiling(points.DefaultIfEmpty(1).Max()) + 1;
+        double lo = (double)w.Min, hi = (double)w.Max;
+        if (w.AutoScale)
+        {
+            lo = double.PositiveInfinity; hi = double.NegativeInfinity;
+            foreach (var series in data.Values)
+            {
+                var range = series.Range(start.UtcTicks, end.UtcTicks);
+                lo = Math.Min(lo, range.Min); hi = Math.Max(hi, range.Max);
+            }
+            if (!double.IsFinite(lo)) { lo = 0; hi = 1; }
+            double padding = Math.Max(1, Math.Abs(hi) * 1e-12);
+            lo = Math.Floor(lo) - padding; hi = Math.Ceiling(hi) + padding;
+        }
+        if (hi <= lo) return;
         void Label(string text, double x, double y, string color = Muted) => dc.DrawText(new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface("Microsoft YaHei UI"), 12, B(color), VisualTreeHelper.GetDpi(this).PixelsPerDip), new(x, y));
         for (int i = 0; i <= 4; i++)
         {
@@ -40,19 +53,18 @@ public sealed class Plot(Widget w) : FrameworkElement
             var path = new StreamGeometry(); bool gap = true;
             using (var ctx = path.Open())
             {
-                foreach (var group in values.Where(s => s.At >= start && s.At <= end).GroupBy(s => (int)((s.At - start).TotalSeconds / Span * width)))
+                foreach (var v in values.Trace(start.UtcTicks, end.UtcTicks, (int)width))
                 {
-                    var valid = group.Where(x => x.Value != null).ToList();
-                    if (valid.Count != group.Count()) gap = true;
-                    if (valid.Count == 0) continue;
-                    foreach (var v in new[] { valid.MinBy(v => v.Value)!, valid.MaxBy(v => v.Value)! }.Distinct().OrderBy(v => v.Seq))
-                    {
-                        Point pt = new(47 + (v.At - start).TotalSeconds / Span * width, 26 + height * (hi - (double)v.Value!) / (hi - lo));
-                        if (gap) ctx.BeginFigure(pt, false, false); else ctx.LineTo(pt, true, false); gap = false;
-                    }
+                    if (!v.Valid) { gap = true; continue; }
+                    double y = Math.Clamp((hi - v.Value) / (hi - lo), -1000, 1000);
+                    Point pt = new(47 + (v.Time - start.UtcTicks) / (double)TimeSpan.TicksPerSecond / Span * width, 26 + height * y);
+                    if (gap) ctx.BeginFigure(pt, false, false); else ctx.LineTo(pt, true, false);
+                    gap = false;
                 }
             }
+            dc.PushClip(new RectangleGeometry(new Rect(47, 26, width, height)));
             dc.DrawGeometry(null, new Pen(B(color), 2.4), path);
+            dc.Pop();
         }
     }
 }

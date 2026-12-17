@@ -14,7 +14,7 @@ public static class Fields
     Check 校验 CheckStart 校验起始 CheckEnd 校验终点(排除) CrcLittle CRC小端 Separator 分隔符 Sample 样本HEX或text: AllowOverride 开放现场修改
     Device 来源设备 Address 地址或偏移(0起) Function 功能码 Type 数据类型 Order 字节序 Bit 位号 Scale 倍率 Offset 偏移量 Unit 单位 Period 周期ms Expiry 过期ms(0自动)
     Record 历史记录 Writable 允许写入 Min 最小值 Max 最大值 Step 步长 Alarm 高限报警 High 上限 Hysteresis 回差 HoldMs 持续ms Level 等级 Wave 模拟信号 Base 基准值 Amplitude 振幅 Expected 样本期望值
-    FilterDevice 筛选设备ID FilterLevel 筛选等级 Title 标题 Bind 绑定数据点 X 横坐标 Y 纵坐标 Color 颜色 FontSize 字号 Digits 小数位 Threshold 点亮阈值 Locked 锁定 Condition 使能条件 VisibleIf 显示条件 Target 目标页面 Image 图片 Action 点击动作 Seconds 时间窗(秒)
+    FilterDevice 筛选设备ID FilterLevel 筛选等级 Title 标题 Bind 绑定数据点 X 横坐标 Y 纵坐标 Color 颜色 FontSize 字号 Digits 小数位 Threshold 点亮阈值 Locked 锁定 Condition 使能条件 VisibleIf 显示条件 Target 目标页面 Image 图片 Action 点击动作 Seconds 时间窗(秒) AutoScale 纵轴自动量程
     """.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Chunk(2).ToDictionary(x => x[0], x => x[1]);
 
     public static StackPanel Form(Project p, object target, Action<string, object> set, string[]? selected = null)

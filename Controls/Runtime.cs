@@ -116,8 +116,27 @@ public sealed class Runtime : Window
     {
         var w = Dialog(this, "报警中心", 900, 530);
         var grid = new DataGrid { IsReadOnly = true };
-        void Load() => grid.ItemsSource = session.Alerts.Select(a => new { 时间 = a.Start.LocalDateTime, 报警 = a.Text, 状态 = a.State(session), 恢复 = a.End?.LocalDateTime, 确认人 = a.Ack, 确认时间 = a.Confirmed?.LocalDateTime, Id = a.Key }).ToList();
-        w.Content = Docked(grid, Row(Btn("刷新", Load), MainBtn("确认选中报警", () =>
+        var filter = new ComboBox { ItemsSource = new[] { "全部", "未确认", "活动中", "已归档" }, SelectedIndex = 0 };
+        var include = new CheckBox { Content = "导出含确认人", Margin = new(8), VerticalAlignment = VerticalAlignment.Center };
+        Alert[] visible = [];
+        void Load()
+        {
+            visible = session.Alerts.Where(a => filter.SelectedIndex switch
+            {
+                1 => a.Ack == "",
+                2 => a.End == null,
+                3 => a.End != null && a.Ack != "",
+                _ => true
+            }).ToArray();
+            grid.ItemsSource = visible.Select(a => new { 时间 = a.Start.LocalDateTime, 报警 = a.Text, 状态 = a.State(session), 恢复 = a.End?.LocalDateTime, 确认人 = a.Ack, 确认时间 = a.Confirmed?.LocalDateTime, Id = a.Key }).ToList();
+        }
+        void Export()
+        {
+            var dialog = new SaveFileDialog { Filter = "报警 CSV|*.csv", FileName = "alerts.csv" };
+            if (dialog.ShowDialog(w) == true) Journal.ExportAlerts(dialog.FileName, visible, include.IsChecked == true);
+        }
+        filter.SelectionChanged += (_, _) => Load();
+        w.Content = Docked(grid, new WrapPanel().Add(filter, Btn("刷新", Load), include, Btn("导出当前列表", Export), MainBtn("确认选中报警", () =>
         {
             if (grid.SelectedItem == null) return;
             var id = (string)grid.SelectedItem.GetType().GetProperty("Id")!.GetValue(grid.SelectedItem)!;

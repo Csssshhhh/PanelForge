@@ -24,7 +24,41 @@ public partial class Studio
         workspace.Dispose(); workspace = work; p = next; page = 0; undo.Clear(); redo.Clear(); views.Clear(); selection.Clear(); saved = clean ? p.Encode() : "";
         Rebuild(); Fit();
     }
-    void New(Project model) { if (Discard()) Reset(model, new(), false); }
+    void New(Project model)
+    {
+        var dialog = Dialog(this, "新建工程 · Windows x64", 550, 480);
+        var form = Fields.Form(model, model, (key, value) => typeof(Project).GetProperty(key)!.SetValue(model, value),
+            ["Name", "Version", "Width", "Height"]);
+        var path = Text("暂不选择，首次保存时指定目录", 13, Muted);
+        string? target = null;
+        void Browse()
+        {
+            var picker = new OpenFolderDialog { Title = "选择空目录或新建文件夹" };
+            if (picker.ShowDialog(dialog) != true) return;
+            if (Directory.EnumerateFileSystemEntries(picker.FolderName).Any())
+                throw new IOException("请选择一个空目录");
+            target = path.Text = picker.FolderName; path.ToolTip = target;
+        }
+        dialog.Content = Box(Docked(Scroll(Col(Text("应用与画布", 17, Ink, true), form, Text("工程目录", 15, Ink, true),
+            Docked(path, right: Btn("选择目录", Browse)), Text("目标平台   Windows x64    ·    ZIP 独立运行包", 13, Muted))),
+            bottom: Row(MainBtn("创建", () =>
+            {
+                if (model.Errors() is { Count: > 0 } errors) throw new InvalidDataException(string.Join("\n", errors));
+                dialog.DialogResult = true;
+            }), Btn("取消", dialog.Close))), White, 18);
+        if (dialog.ShowDialog() != true || !Discard()) return;
+        var work = new Workspace();
+        try
+        {
+            if (target != null)
+            {
+                if (Directory.EnumerateFileSystemEntries(target).Any()) throw new IOException("所选目录已有内容");
+                work.Open(target); work.Save(model);
+            }
+        }
+        catch { work.Dispose(); throw; }
+        Reset(model, work, target != null);
+    }
     void Open(string? path = null, bool template = false)
     {
         if (path == null)
@@ -33,10 +67,17 @@ public partial class Studio
         }
         if (!Discard()) return;
         var draft = Path.Combine(Path.GetDirectoryName(path)!, "draft.json");
-        if (File.GetLastWriteTimeUtc(draft) > File.GetLastWriteTimeUtc(path) && Ask("发现较新的草稿，恢复为新副本？")) path = draft;
+        if (File.GetLastWriteTimeUtc(draft) > File.GetLastWriteTimeUtc(path) &&
+            Ask($"正式文件   {File.GetLastWriteTime(path):yyyy-MM-dd HH:mm:ss}\n较新草稿   {File.GetLastWriteTime(draft):yyyy-MM-dd HH:mm:ss}\n恢复草稿为新副本？")) path = draft;
         var next = Project.Decode(File.ReadAllText(path));
+        next.AuthorizedDevices.Clear(); next.Simulation = true;
         if (next.Width is < 320 or > 8192 || next.Height is < 240 or > 8192 || next.Sheets.SelectMany(x => x.Items).Any(x => x.Width < 1 || x.Height < 1 || x.Width > 50000 || x.Height > 50000)) throw new InvalidDataException("画布或控件尺寸错误");
         var work = new Workspace();
+        if (!template && Path.GetFileName(path) == "project.json" && Workspace.IsBundle(Path.GetDirectoryName(path)!))
+        {
+            if (!Ask("这是已发布的运行包。要以新工程副本打开并保留原包吗？")) return;
+            template = true;
+        }
         if (!template && Path.GetFileName(path) == "project.json") { if (workspace.Folder == Path.GetDirectoryName(path)) { p = next; page = 0; selection.Clear(); undo.Clear(); redo.Clear(); saved = p.Encode(); Rebuild(); Fit(); return; } work.Open(Path.GetDirectoryName(path)!); }
         else next.Id = Project.Key();
         Reset(next, work, work.Folder != null);
@@ -50,7 +91,10 @@ public partial class Studio
             if (Directory.EnumerateFileSystemEntries(dialog.FolderName).Any()) throw new IOException("请选择空目录，避免覆盖其他文件");
             var next = Project.Clone(p);
             if (copy || workspace.Folder != null) next.Id = Project.Key();
-            var work = new Workspace(); work.Open(dialog.FolderName); work.Save(next); workspace.Dispose(); workspace = work;
+            var work = new Workspace();
+            try { work.Open(dialog.FolderName); work.Save(next); }
+            catch { work.Dispose(); throw; }
+            workspace.Dispose(); workspace = work;
             p.Id = next.Id; undo.Clear(); redo.Clear();
         }
         else workspace.Save(p);
@@ -75,7 +119,11 @@ public partial class Studio
     ), ("设为首页", () => { Remember(); p.Home = Current.Id; Rebuild(); }
     ), ("上移", () => Shift(-1)), ("下移", () => Shift(1)), ("删除当前页", () =>
     {
-        if (p.Sheets.Count < 2 || p.Home == Current.Id || p.Sheets.SelectMany(x => x.Items).Any(w => w.Target == Current.Id)) throw new InvalidOperationException("唯一页面、首页或被引用的页面不能删除");
+        if (p.Sheets.Count < 2 || p.Home == Current.Id) throw new InvalidOperationException("至少保留一页，删除指定首页前请另设首页");
+        var links = p.Sheets.Where(s => s != Current).SelectMany(s => s.Items
+            .Where(w => w.Kind == Kind.按钮 && w.Action == ActionKind.跳转 && w.Target == Current.Id)
+            .Select(w => s.Name + " / " + w.Title + " [" + w.Id + "]")).ToArray();
+        if (links.Length != 0) throw new InvalidOperationException("请先调整以下导航按钮\n" + string.Join("\n", links));
         if (Ask("删除 " + Current.Name + "？")) { Remember(); p.Sheets.RemoveAt(page); page = 0; Rebuild(); }
     }
     ));

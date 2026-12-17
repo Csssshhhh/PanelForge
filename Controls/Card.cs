@@ -41,7 +41,7 @@ public class Card : Border
             case Kind.趋势:
                 plot = new(w); var freeze = Btn("暂停", () => { });
                 freeze.Click += (_, _) => { plot.Frozen = !plot.Frozen; freeze.Content = plot.Frozen ? "恢复" : "暂停"; };
-                Child = Docked(plot, Docked(head, right: Row(freeze, Btn("＋", () => plot.Span = Math.Max(2, plot.Span / 2)), Btn("－", () => plot.Span = Math.Min(3600, plot.Span * 2)))));
+                Child = Docked(plot, Docked(head, right: Row(freeze, Btn("＋", () => plot.Zoom(plot.Span / 2)), Btn("－", () => plot.Zoom(plot.Span * 2)))));
                 if (live == null)
                 {
                     var now = DateTimeOffset.Now;
