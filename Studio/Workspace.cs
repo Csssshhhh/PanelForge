@@ -61,15 +61,35 @@ public sealed class Workspace : IDisposable
     {
         using var parser = new TextFieldParser(new StringReader(text)) { HasFieldsEnclosedInQuotes = true };
         parser.SetDelimiters(",");
-        var head = parser.ReadFields() ?? throw new InvalidDataException("缺少列名");
+        // ReadFields skips blank lines and can consume several physical lines per record.
+        // Track the record start before parsing, even for the last record at EOF.
+        using var lines = new StringReader(text);
+        long cursor = 0;
+        string[] ReadRow(out long line)
+        {
+            var start = parser.LineNumber;
+            string? value;
+            do
+            {
+                value = lines.ReadLine();
+                cursor++;
+            } while (value != null && (cursor < start || string.IsNullOrWhiteSpace(value)));
+            line = cursor;
+            try { return parser.ReadFields() ?? throw new InvalidDataException("缺少列名"); }
+            catch (Microsoft.VisualBasic.FileIO.MalformedLineException ex)
+            {
+                throw new InvalidDataException($"第 {line} 行，CSV 格式无效，请检查引号和分隔符", ex);
+            }
+        }
+        var head = ReadRow(out _);
         if (head.Distinct().Count() != head.Length || !new[] { "Id", "Device", "Address" }.All(head.Contains)) throw new InvalidDataException("需包含 Id,Device,Address，且列名不能重复。Address 从 0 起");
         var p = Project.Clone(source); HashSet<string> ids = [];
         while (!parser.EndOfData)
         {
-            var row = parser.ReadFields()!;
-            if (row.Length != head.Length) throw new InvalidDataException($"行 {parser.LineNumber} 列数不符");
+            var row = ReadRow(out var line);
+            if (row.Length != head.Length) throw new InvalidDataException($"第 {line} 行，列数不符，应为 {head.Length} 列，实际 {row.Length} 列");
             var id = row[Array.IndexOf(head, "Id")];
-            if (!ids.Add(id)) throw new InvalidDataException($"第 {ids.Count + 2} 行，重复 ID {id}");
+            if (!ids.Add(id)) throw new InvalidDataException($"第 {line} 行，重复 ID {id}");
             var t = p.Tags.Find(q => q.Id == id);
             if (t == null) { t = new(); p.Tags.Add(t); }
             for (int i = 0; i < head.Length; i++)
@@ -82,7 +102,7 @@ public sealed class Workspace : IDisposable
                     if (prop.PropertyType.IsEnum && !Enum.IsDefined(prop.PropertyType, value)) throw new InvalidDataException();
                     prop.SetValue(t, value);
                 }
-                catch { throw new InvalidDataException($"第 {ids.Count + 1} 行，{head[i]} 无效"); }
+                catch { throw new InvalidDataException($"第 {line} 行，{head[i]} 无效"); }
             }
         }
         if (p.Errors() is { Count: > 0 } errors) throw new InvalidDataException(string.Join("\n", errors));

@@ -34,7 +34,7 @@ static class Checks
         try
         {
             if (args is ["--host-cycle", var studioFolder]) { HostCycle.Run(studioFolder, work, Check).GetAwaiter().GetResult(); return 0; }
-            if (args.Contains("--ui")) { DesignerCheck.Test(Check); return 0; }
+            if (args.Contains("--ui")) { DesignerCheck.Test(work, Check); return 0; }
             RecoveryChecks.Run(Check, Reject).GetAwaiter().GetResult();
             DeploymentChecks.Run(work, Check, Reject);
             TemplateChecks.Run(work, Check, Reject);
@@ -67,6 +67,26 @@ static class Checks
             var csv = Workspace.Csv(p); var imported = Workspace.Import(p, csv);
             Check(imported.Count == 2 && imported[1].Writable, "点表往返");
             Reject(() => Workspace.Import(p, csv + "\r\n" + csv.Split("\r\n")[1]), "重复 ID 整批拒绝");
+            void ImportError(string text, string location, string test)
+            {
+                var original = p.Encode();
+                try { Workspace.Import(p, text); }
+                catch (InvalidDataException ex)
+                {
+                    Check(ex.Message.Contains(location) && p.Encode() == original, test + "，保留原工程");
+                    return;
+                }
+                throw new InvalidOperationException(test + " 未拒绝");
+            }
+            const string headings = "Id,Device,Address,Name\r\n";
+            const string first = "T1,A,2,\"临时\r\n名称\"\r\n\r\n";
+            var multiline = Workspace.Import(p, headings + first + "S1,B,10,目标");
+            Check(multiline.Count == 2 && multiline[0].Name.ReplaceLineEndings("") == "临时名称" && multiline[1].Name == "目标",
+                "合法跨行字段与空行保留点位顺序");
+            ImportError(headings + first + "T1,A,2,重复", "第 5 行，重复 ID T1", "多行字段及空行后定位重复 ID");
+            ImportError(headings + first + "S1,B,10", "第 5 行，列数", "末行缺列定位到记录起始行");
+            ImportError(headings + first + "S1,B,abc,目标", "第 5 行，Address", "类型转换错误定位到行与列");
+            ImportError(headings + first + "S1,B,10,\"未结束", "第 5 行", "未闭合引号定位到记录起始行");
             p.Tags[1].Writable = false; Check(p.Errors().Any(s => s.Contains("只读")), "禁止写输入绑定只读点"); p.Tags[1].Writable = true;
             Reject(() => p.Tags[1].Encode(50.1m), "越界"); Reject(() => p.Tags[1].Encode(26.55m), "非法步长");
             Check(p.Tags[1].Encode(26.5m) == 265, "写入反向换算");

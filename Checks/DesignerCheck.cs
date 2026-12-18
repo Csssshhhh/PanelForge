@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Windows.Input;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -23,6 +25,8 @@ static class DesignerCheck
         b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, b)); w.UpdateLayout();
     }
     static void Modal(Window w, string caption, Action<Window> examine)
+        => Modal(w, caption, () => Click(w, caption), examine);
+    static void Modal(Window w, string caption, Action show, Action<Window> examine)
     {
         Exception? error = null; bool found = false;
         w.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
@@ -33,15 +37,77 @@ static class DesignerCheck
             catch (Exception e) { error = e; }
             finally { if (child.IsVisible) child.Close(); }
         });
-        Click(w, caption);
+        show();
         if (error != null) throw error;
         if (!found) throw new InvalidOperationException("未打开对话框 " + caption);
     }
-    public static void Test(Action<bool, string> check)
+    static void Drop(Canvas canvas, string type, string value, Point at)
+    {
+        // WPF provides no public constructor for a routed drag event. Keep this adapter in Checks.
+        var create = typeof(DragEventArgs).GetConstructor(BindingFlags.NonPublic | BindingFlags.Instance, null,
+            [typeof(IDataObject), typeof(DragDropKeyStates), typeof(DragDropEffects), typeof(DependencyObject), typeof(Point)], null)
+            ?? throw new MissingMethodException("WPF DragEventArgs");
+        var args = (DragEventArgs)create.Invoke([new DataObject("PanelForge." + type, value), DragDropKeyStates.None, DragDropEffects.Copy, canvas, at]);
+        args.RoutedEvent = DragDrop.DropEvent;
+        canvas.RaiseEvent(args);
+        canvas.UpdateLayout();
+    }
+    static Studio WindowForTest()
+    {
+        var w = new Studio { ShowInTaskbar = false, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -10000, Top = -10000 };
+        w.Show(); w.UpdateLayout();
+        return w;
+    }
+    static void Editing(Studio studio, string folder, Action<bool, string> check)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        // Attach only the isolated test folder. Avoid file pickers and recent-project entries.
+        void Attach(Studio w) => ((Workspace)typeof(Studio).GetField("workspace", flags)!.GetValue(w)!).Open(folder, false);
+        static Canvas Surface(Studio w) => Children<Canvas>(w).Single(c => c.AllowDrop && c.Children.OfType<Grid>().Any(g => g.Tag is Widget));
+        static Widget[] Items(Canvas c) => c.Children.OfType<Grid>().Select(g => (Widget)g.Tag).ToArray();
+        Attach(studio);
+        var canvas = Surface(studio);
+        var initial = Items(canvas).Select(w => w.Id).ToArray();
+        Drop(canvas, "kind", "仪表盘", new(1279, 719));
+        var dial = Items(canvas).Last();
+        check(Items(canvas).Length == initial.Length + 1 && dial.Kind == Kind.仪表盘 &&
+            dial.X + dial.Width == canvas.Width && dial.Y + dial.Height == canvas.Height, "控件拖到右下角后限制在画布内");
+        Click(studio, "撤销");
+        check(Items(canvas).Select(w => w.Id).SequenceEqual(initial), "撤销拖入后图层顺序不变");
+        Modal(studio, "可写点位", () => Drop(canvas, "tag", "S1", new(819, 45)), menu => Click(menu, "输入框"));
+        check(Items(canvas).Last() is { Kind: Kind.输入框, Bind: "S1" }, "可写点拖入空白位置可创建输入框");
+        Click(studio, "撤销");
+        Modal(studio, "只读点位", () => Drop(canvas, "tag", "T1", new(819, 45)), menu =>
+        {
+            check(!Children<Button>(menu).Any(b => b.Content?.ToString() == "输入框"), "只读点拖入空白位置不提供写入框");
+            Click(menu, "数值");
+        });
+        var added = Items(canvas).Last();
+        check(Items(canvas).Length == initial.Length + 1 && added is { Kind: Kind.数值, Bind: "T1", X: 816, Y: 48 }, "点位拖放绑定并按 8 像素吸附");
+        var key = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(studio)!, Environment.TickCount, Key.Right)
+        { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+        studio.RaiseEvent(key);
+        check(key.Handled && Items(canvas).Last().X == 817 && Canvas.GetLeft(canvas.Children[^1]) == 817, "方向键移动同步模型和画布");
+        Click(studio, "撤销");
+        var beforeSave = Items(canvas);
+        check(beforeSave.Last().X == 816 && beforeSave.Last().Id == added.Id && Canvas.GetLeft(canvas.Children[^1]) == 816, "撤销移动保留原绑定控件");
+        Click(studio, "保存");
+        var file = Path.Combine(folder, "project.json");
+        check(Project.Decode(File.ReadAllText(file)).Sheets[0].Items.Last() is { Bind: "T1", X: 816, Y: 48 }, "保存按钮写入撤销后的布局");
+        studio.Close();
+        var next = WindowForTest();
+        Attach(next);
+        typeof(Studio).GetMethod("Open", flags)!.Invoke(next, [file, false]);
+        next.UpdateLayout();
+        var reopened = Surface(next);
+        check(System.Text.Json.JsonSerializer.Serialize(Items(reopened), Project.Json) == System.Text.Json.JsonSerializer.Serialize(beforeSave, Project.Json)
+            && Canvas.GetLeft(reopened.Children[^1]) == 816 && Canvas.GetTop(reopened.Children[^1]) == 48, "新设计器重开工程后所有控件、绑定和位置一致");
+        next.Close();
+    }
+    public static void Test(string work, Action<bool, string> check)
     {
         Application.Current.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-        var studio = new Studio { ShowInTaskbar = false, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -10000, Top = -10000 };
-        studio.Show(); studio.UpdateLayout();
+        var studio = WindowForTest();
         int Count() => Children<Card>(studio).Count();
         static bool Fits(Window w, params string[] labels)
         {
@@ -95,6 +161,6 @@ static class DesignerCheck
                 check(Fits(h, "刷新", "导出预览", "复制选中帧") && Children<ComboBox>(h).Count() >= 2, "诊断筛选和导出在紧凑窗口可达");
             });
         });
-        studio.Close();
+        Editing(studio, Path.Combine(work, "设计器测试"), check);
     }
 }
