@@ -1,0 +1,28 @@
+[
+  {
+    "UTC": "2026-12-18T02:17:32.302875Z",
+    "Application": "Studio",
+    "FileVersion": "0.5.1.0",
+    "Simulation": null,
+    "Sha256": "F69590E131537C9501C2746D099B4A58AD0C2031B1A9D22E2B00B74EB31178CA",
+    "WindowsVersion": "10.0.22631.0",
+    "LogicalProcessors": 16,
+    "HostSelfCheck": null,
+    "ResponsiveWindowMs": 1141,
+    "CoreClrLoadedFromPackage": true,
+    "WindowExitedNormally": true
+  },
+  {
+    "UTC": "2026-12-18T02:18:22.2902222Z",
+    "Application": "Host",
+    "FileVersion": "0.5.1.0",
+    "Simulation": true,
+    "Sha256": "FEAC0A73DAD6B4FBA1EDABC4A3161A662A20468565DE0614B0DAEFEDF0C5C44A",
+    "WindowsVersion": "10.0.22631.0",
+    "LogicalProcessors": 16,
+    "HostSelfCheck": true,
+    "ResponsiveWindowMs": 1621,
+    "CoreClrLoadedFromPackage": true,
+    "WindowExitedNormally": true
+  }
+]

@@ -2,13 +2,13 @@
 
 在 Windows 上拖拽制作设备监控界面，离线调试后导出自包含的上位机 ZIP。设计器和运行端共用控件、点位模型与采集引擎。界面为中文，目标平台为 Windows 11 x64。
 
-**预览版**　[下载 Windows 构建](https://github.com/Csssshhhh/PanelForge/releases)　[只下载演示上位机](https://github.com/Csssshhhh/PanelForge/releases/download/v0.5.0/Bench-demo-v0.5.0.zip)　[产品设计与验收目标](docs/PRD.md)　[已知限制与测试范围](docs/STATUS.md)
+**预览版**　[下载 Windows 设计器 v0.5.1](https://github.com/Csssshhhh/PanelForge/releases/download/v0.5.1/PanelForge-win-x64.zip)　[只下载演示上位机](https://github.com/Csssshhhh/PanelForge/releases/download/v0.5.1/Bench-demo-v0.5.1.zip)　[产品设计与验收目标](docs/PRD.md)　[已知限制与测试范围](docs/STATUS.md)
 
 ![设计器中的双设备试验台](docs/designer.png)
 
 ## 五分钟试用
 
-只想看生成效果时，单独解压 Bench-demo-v0.5.0.zip 至空目录，双击 Host.exe。它会模拟两台设备，不打开真实通道。请将设计器和演示上位机分别解压到不同目录，避免破坏文件清单校验。
+只想看生成效果时，单独解压 Bench-demo-v0.5.1.zip 至空目录，双击 Host.exe。它会模拟两台设备，不打开真实通道。请将设计器和演示上位机分别解压到不同目录，避免破坏文件清单校验。
 
 1. 从 Releases 下载 PanelForge-win-x64.zip，解压到一个新目录，打开 Studio.exe。请保留 runtime 文件夹。源码压缩包需要自行构建。
 2. 默认工程包含串口采集板 A 与 Modbus TCP 仪表 B。点“模拟预览”或按 F5。在模拟环境调整目标温度至 26.5 °C，观察趋势。勾选 A 断线，确认 S1 仍然有效。

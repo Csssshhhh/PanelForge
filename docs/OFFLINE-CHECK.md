@@ -4,19 +4,19 @@
 
 ## 准备
 
-1. 从可信来源取得 ZIP、校验文件和脚本。v0.5.0 预览版提供 [Windows 设计器和演示包](https://github.com/Csssshhhh/PanelForge/releases/tag/v0.5.0)及配套核验工具。源码中的脚本位于 tools 目录。
+1. 从可信来源取得 ZIP、校验文件和脚本。[v0.5.1 发布页](https://github.com/Csssshhhh/PanelForge/releases/tag/v0.5.1)提供 Windows 设计器、演示包和对应校验值。可沿用 [v0.5.0 配套核验工具](https://github.com/Csssshhhh/PanelForge/releases/download/v0.5.0/PanelForge-verification-v0.5.0.zip)。源码中的脚本位于 tools 目录。
 2. 把工具包解压到独立目录。将待测 ZIP 放在旁边，在包含 Test-PanelForgePackage.ps1 的目录打开 PowerShell。下例使用源码发布时的原始 ZIP 文件名。目标目录必须尚不存在。脚本会保留完整解压目录。
-3. 核对发布来源和发行哈希。文件哈希只能检查内容一致性。v0.5.0 未做发行者代码签名，任何被替换的 EXE 都可能在启动时执行代码。
+3. 核对发布来源和发行哈希。文件哈希只能检查内容一致性。v0.5.1 未做发行者代码签名，任何被替换的 EXE 都可能在启动时执行代码。
 
 ## 验证设计器和模拟包
 
-下方设计器的固定哈希只适用于 v0.5.0。核验其他版本时，请使用对应发布页的 SHA-256。每个版本需要单独的空目录。
+下方设计器的固定哈希只适用于 v0.5.1。核验其他版本时，请使用对应发布页的 SHA-256。每个版本需要单独的空目录。
 
 以下命令中 ZIP 位于核验目录的上一级。使用者可按实际目录调整。带 `-Launch` 的测试会启动并关闭本次新建的应用窗口，测试期间无需点击。模拟 Host 可能在当前账户创建演示历史。请先关闭相同工程的其他实例。
 
 ```powershell
-.\Test-PanelForgePackage.ps1 -Archive ..\PanelForge-win-x64.zip -Sha256 1D55B7EFDDC491E56316F210ED8E14531934E0AB8A2CFB091B0DB7033B379B9F -Destination ..\Studio-Test -Launch
-.\Test-PanelForgePackage.ps1 -Archive ..\Bench-demo-v0.5.0.zip -Sha256 1444FAC45DB7FE41E4D10422B64AF13E9B6E367CA137A32400A354197D694C3F -Destination ..\Demo-Test -Launch
+.\Test-PanelForgePackage.ps1 -Archive ..\PanelForge-win-x64.zip -Sha256 F69590E131537C9501C2746D099B4A58AD0C2031B1A9D22E2B00B74EB31178CA -Destination ..\Studio-Test -Launch
+.\Test-PanelForgePackage.ps1 -Archive ..\Bench-demo-v0.5.1.zip -Sha256 FEAC0A73DAD6B4FBA1EDABC4A3161A662A20468565DE0614B0DAEFEDF0C5C44A -Destination ..\Demo-Test -Launch
 ```
 
 成功时输出 JSON。可用 `| Out-File -Encoding utf8 -NoClobber .\result.json` 保存一份新记录，勿放入解压后的运行包目录。记录不含用户名、电脑名、工程目录及端点。失败时记录错误阶段，再按现场规定脱敏。
