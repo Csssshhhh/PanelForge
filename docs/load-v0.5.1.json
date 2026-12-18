@@ -1,0 +1,33 @@
+{
+  "TargetSeconds": 1800,
+  "Seconds": 1800.01,
+  "Frames": 36000,
+  "Observed": 36000,
+  "P95ms": 123,
+  "Skipped": 0,
+  "Dropped": 0,
+  "Draws": 18000,
+  "Rows": 36020,
+  "Batches": 1801,
+  "PartialBatches": 0,
+  "NonGoodAfterFirst": 0,
+  "MaxHistoryIntervalMs": 1030.8082,
+  "StorageQuickCheck": true,
+  "ClockComparison": {
+    "Channels": 4,
+    "SourceViolations": 0,
+    "ClockViolations": 0,
+    "MaxSourceIntervalMs": 1016,
+    "FirstDifferences": []
+  },
+  "WorkingSetGrowthPct": null,
+  "Findings": [],
+  "Execution": {
+    "StartUtc": "2026-12-18T10:20:21.7813978+08:00",
+    "FinishedUtc": "2026-12-18T10:50:22.8003451+08:00",
+    "ChecksSha256": "8FBA4E479096428C6470E1BD5713D685200DA8B7DD8FCA076AAF4CABB41A30D4",
+    "ProbeExit": 0,
+    "ReportExit": 0,
+    "State": "Passed"
+  }
+}
