@@ -1,0 +1,25 @@
+{
+  "TargetSeconds": 1800,
+  "Seconds": 1800.01,
+  "Frames": 36000,
+  "Observed": 36000,
+  "P95ms": 169,
+  "Skipped": 0,
+  "Dropped": 0,
+  "Draws": 17995,
+  "Rows": 36020,
+  "Batches": 1801,
+  "PartialBatches": 0,
+  "NonGoodAfterFirst": 0,
+  "MaxHistoryIntervalMs": 1031.6924,
+  "StorageQuickCheck": true,
+  "ClockComparison": {
+    "Channels": 4,
+    "SourceViolations": 0,
+    "ClockViolations": 0,
+    "MaxSourceIntervalMs": 1016,
+    "FirstDifferences": []
+  },
+  "WorkingSetGrowthPct": null,
+  "Findings": []
+}

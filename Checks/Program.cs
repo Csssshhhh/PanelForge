@@ -39,6 +39,7 @@ static class Checks
             DeploymentChecks.Run(work, Check, Reject);
             TemplateChecks.Run(work, Check, Reject);
             TrendChecks.Run(Check);
+            HistoryTiming.Test(Check);
             PauseChecks.Run(work, Check);
             var p = Project.Demo();
             Check(p.Errors().Count == 0, "示例配置有效");

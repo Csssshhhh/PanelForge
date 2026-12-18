@@ -44,6 +44,22 @@ internal static class LoadReport
         }.ToString());
         db.Open();
         using var cmd = db.CreateCommand();
+        cmd.CommandText = "PRAGMA quick_check";
+        bool healthy = cmd.ExecuteScalar() as string == "ok";
+        Require(healthy, "SQLite 完整性检查失败");
+        // The first point of each loopback channel contains the monotonic source
+        // timestamp (ms). Read in insertion order to catch wall-clock reversals.
+        var timing = new HistoryTiming();
+        cmd.CommandText = """
+          SELECT time,point,value FROM history
+          WHERE point IN ('P0','P1','P2','P3') AND quality='有效'
+          ORDER BY rowid
+          """;
+        using (var samples = cmd.ExecuteReader())
+            while (samples.Read())
+                timing.Add(samples.GetString(0), samples.GetString(1), samples.GetString(2));
+        Require(timing.SourceViolations == 0 && timing.Channels == 4, "存在源时间戳缺失、倒退或间隔异常");
+        Require(timing.ClockViolations == 0, "系统时间间隔异常，请对照源时间戳和主机校时事件");
         cmd.CommandText = """
           SELECT time,count(*),count(distinct point),sum(case when quality='有效' and value is not null and value<>'' then 1 else 0 end)
           FROM history GROUP BY time ORDER BY time
@@ -80,6 +96,8 @@ internal static class LoadReport
             PartialBatches = partial,
             NonGoodAfterFirst = invalid,
             MaxHistoryIntervalMs = maxInterval,
+            StorageQuickCheck = healthy,
+            ClockComparison = timing,
             WorkingSetGrowthPct = growth,
             Findings = issues
         };

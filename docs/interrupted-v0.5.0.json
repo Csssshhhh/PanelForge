@@ -1,0 +1,57 @@
+{
+  "TargetSeconds": 86400,
+  "Seconds": 3155.12,
+  "Frames": 63104,
+  "Observed": 63104,
+  "P95ms": 159,
+  "Skipped": 0,
+  "Dropped": 0,
+  "Draws": 31537,
+  "Rows": 63160,
+  "Batches": 3158,
+  "PartialBatches": 0,
+  "NonGoodAfterFirst": 0,
+  "MaxHistoryIntervalMs": 2391.4409,
+  "StorageQuickCheck": true,
+  "ClockComparison": {
+    "Channels": 4,
+    "SourceViolations": 0,
+    "ClockViolations": 4,
+    "MaxSourceIntervalMs": 1017,
+    "FirstDifferences": [
+      {
+        "Point": "P0",
+        "Time": "2026-12-17T11:02:50.3712187+00:00",
+        "WallIntervalMs": 2391.4409,
+        "SourceIntervalMs": 994
+      },
+      {
+        "Point": "P1",
+        "Time": "2026-12-17T11:02:50.3712187+00:00",
+        "WallIntervalMs": 2391.4409,
+        "SourceIntervalMs": 994
+      },
+      {
+        "Point": "P2",
+        "Time": "2026-12-17T11:02:50.3712187+00:00",
+        "WallIntervalMs": 2391.4409,
+        "SourceIntervalMs": 994
+      },
+      {
+        "Point": "P3",
+        "Time": "2026-12-17T11:02:50.3712187+00:00",
+        "WallIntervalMs": 2391.4409,
+        "SourceIntervalMs": 994
+      }
+    ]
+  },
+  "WorkingSetGrowthPct": null,
+  "Findings": [
+    "实际时长不足",
+    "发送帧数不足",
+    "显示采样数不足",
+    "工作集增幅超过 15% 或缺少样本",
+    "系统时间间隔异常，请对照源时间戳和主机校时事件",
+    "历史记录缺口或保存间隔过大"
+  ]
+}
